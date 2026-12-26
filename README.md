@@ -4,6 +4,8 @@ A 3D city strategy game for one player. You start with a campfire in the Stone A
 
 ![The title screen](docs/screenshot.jpg)
 
+![A winter night in the Industrial Age](docs/winter.jpg)
+
 - 9 ages, each with its own look for every building
 - 24 building types besides the city centre, 9 wonders and the Spaceport
 - Neighbour bonuses, so where you build matters
@@ -11,6 +13,10 @@ A 3D city strategy game for one player. You start with a campfire in the Stone A
 - A world map with 24 provinces and 5 neighbours to trade with, befriend or conquer
 - Sea raids fought in your streets (off in Peaceful)
 - 6 space missions, then the Starship
+- Four seasons with snow, rain and storms that change the harvest
+- Requests from your citizens, renown, and 18 great people to invite
+- Ruins, natural wonders, expeditions and a museum with 16 treasures
+- 9 special quarters, 26 badges and a photo mode
 
 Works on iPhone, iPad and desktop browsers.
 
@@ -45,4 +51,4 @@ If the game can be reached from the internet, set `PASSWORD` in the app settings
     npm run build && npm start   # game and saves on http://localhost:8080
     npm test         # an automatic player finishes six complete games, then the server tests
 
-`src/data.js` holds every cost, bonus and name. `src/sim.js` is the whole game without graphics.
+`src/data.js` holds every cost, bonus and name, `src/extras.js` the seasons, people, treasures and expeditions. `src/sim.js` is the whole game without graphics.

@@ -59,22 +59,48 @@ export class Kit {
   build() { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3)); g.setAttribute('glow', new THREE.Float32BufferAttribute(this.g, 1)); g.computeBoundingSphere(); g.computeBoundingBox(); return g; }
 }
 
-export const U = { night: { value: 0 }, time: { value: 0 }, glowCol: { value: new THREE.Color(0xffc070) } };
+export const U = { night: { value: 0 }, time: { value: 0 }, glowCol: { value: new THREE.Color(0xffc070) }, snow: { value: 0 }, autumn: { value: 0 }, wet: { value: 0 }, day: { value: 1 } };
+// Shared by the ground and everything on it, so cloud shadows and snow line up.
+export const WORLD_GLSL = `uniform float uSnow, uAutumn, uWet, uDay, uTime2;
+  float wh(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+  float wn2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(wh(i),wh(i+vec2(1,0)),f.x), mix(wh(i+vec2(0,1)),wh(i+vec2(1,1)),f.x), f.y); }
+  float cloudShade(vec2 p){ vec2 q = p*.032 + uTime2*vec2(.016,.007); float n = wn2(q)*.65 + wn2(q*2.3+7.)*.35; return 1. - smoothstep(.52,.74,n) * .3 * uDay; }`;
+export const worldUniforms = (s) => { s.uniforms.uSnow = U.snow; s.uniforms.uAutumn = U.autumn; s.uniforms.uWet = U.wet; s.uniforms.uDay = U.day; s.uniforms.uTime2 = U.time; };
 export function kitMaterial(o = {}) {
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0, ...o.std });
   m.onBeforeCompile = (s) => {
-    s.uniforms.uNight = U.night; s.uniforms.uTime = U.time; s.uniforms.uGlow = U.glowCol;
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float glow; varying float vGl; uniform float uTime;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGl = glow;' + (o.sway ? `
+    s.uniforms.uNight = U.night; s.uniforms.uTime = U.time; s.uniforms.uGlow = U.glowCol; worldUniforms(s);
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float glow; varying float vGl; varying float vUp; varying vec3 vWp; varying vec3 vOp; varying float vRnd; uniform float uTime;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vGl = glow; vOp = position; vec4 kw = vec4(position, 1.); vec3 kn = normal; vRnd = .5;
+        #ifdef USE_INSTANCING
+        kw = instanceMatrix * kw; kn = mat3(instanceMatrix) * kn; vRnd = fract(instanceMatrix[3].x * 3.17 + instanceMatrix[3].z * 1.31);
+        #endif
+        vWp = (modelMatrix * kw).xyz; vUp = normalize(mat3(modelMatrix) * kn).y;` + (o.sway ? `
         #ifdef USE_INSTANCING
         vec4 ip = instanceMatrix * vec4(0.,0.,0.,1.);
         float sw = sin(uTime*1.3 + ip.x*.35 + ip.z*.27) * .035 + sin(uTime*2.9 + ip.x) * .012;
         transformed.x += sw * transformed.y; transformed.z += sw * .6 * transformed.y;
         #endif` : ''));
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGl; uniform float uNight; uniform vec3 uGlow;')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vGl < -.5) roughnessFactor = .12;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vGl, vUp, vRnd; varying vec3 vWp, vOp; uniform float uNight; uniform vec3 uGlow;\n' + WORLD_GLSL)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        if (vGl < 1.5) {
+          vec3 dc = diffuseColor.rgb;` + (o.sway ? `
+          float lum = dot(dc, vec3(.3,.6,.1)); float leaf = smoothstep(.36,.26, dc.b/max(dc.g,.001)) * step(dc.r, dc.g*1.05);
+          dc = mix(dc, mix(vec3(lum*2.6,lum*.75,lum*.12), vec3(lum*2.3,lum*1.35,lum*.16), vRnd), leaf * uAutumn * .9); dc = mix(dc, vec3(lum*1.5,lum*1.05,lum*.8), leaf * uSnow * .75); dc = mix(dc, vec3(.8,.85,.92), uSnow * .07);` : '') + (o.detail ? `
+          if (vGl > -.5 && vGl < .5) {
+            float ry = vOp.y * 10.5, aa = fwidth(ry); float vis = 1. - smoothstep(.12,.5,aa);
+            if (vUp > .28 && vUp < .96) { float ln = smoothstep(.0,.22,fract(ry)); float col = floor(ry); float tx = (vOp.x+vOp.z)*7. + mod(col,2.)*.5; dc *= mix(1., (.74+.3*ln) * (.9+.2*wh(vec2(col,floor(tx)))), vis); }
+            else if (abs(vUp) < .28) { float row = floor(ry*1.25); float bx = (vOp.x-vOp.z)*4.2 + mod(row,2.)*.5; dc *= mix(1., .9 + .16*wh(vec2(row,floor(bx))) - .1*(1.-smoothstep(.0,.16,fract(ry*1.25))), vis); }
+          }` : '') + `
+          dc *= cloudShade(vWp.xz);
+          float sn = uSnow * smoothstep(.3,.75,vUp) * (vGl < -.5 ? .5 : 1.) * mix(.4, .82, smoothstep(.1,.5,vWp.y)) * (.86 + .2*wn2(vWp.xz*3.)); dc = mix(dc, vec3(.86,.91,.98) * cloudShade(vWp.xz), sn * .93);
+          dc *= 1. - .22 * uWet * smoothstep(-.2,.6,vUp);
+          diffuseColor.rgb = dc;
+        }`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nif (vGl < -.5) roughnessFactor = .12; else roughnessFactor = mix(roughnessFactor, .38, uWet * smoothstep(.5,.95,vUp));')
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nif (vGl < -.5) metalnessFactor = .75;')
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\nif (vGl > 1.5) totalEmissiveRadiance += vColor.rgb * (.55 + 1.75 * uNight); else if (vGl > .5) totalEmissiveRadiance += uGlow * uNight * 1.5;');
   };
-  m.customProgramCacheKey = () => 'kit' + (o.sway ? 1 : 0); return m;
+  m.customProgramCacheKey = () => 'kit' + (o.sway ? 1 : 0) + (o.detail ? 1 : 0); return m;
 }

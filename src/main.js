@@ -6,6 +6,7 @@ import { UI, fmt, gen } from './ui/ui.js';
 import { I } from './ui/icons.js';
 import { AGES, BUILDINGS, TECH, TECHS, MISSIONS, UNITS, RIVALS, RES, CULTURES } from './data.js';
 import { dist } from './hex.js';
+import { BADGES, SITES, QUARTERS, PEOPLE } from './extras.js';
 import * as snd from './audio.js';
 import * as sv from './save.js';
 
@@ -13,7 +14,7 @@ const $ = (s) => document.querySelector(s), canvas = $('#c'), touch = matchMedia
 const app = {
   g: null, world: null, ui: null, prefs: sv.prefs, speed: 1, paused: false, placing: null, sel: null, slot: 0, mode: 'title', cinema: false, seenB: new Set(), modal: 0,
   sound: snd.play, saveText: () => (sv.online ? 'Saved on your server and on this device. Open the game on another device to continue there.' : 'Saved on this device. When the game runs on your server, saves follow you to every device.'),
-  input(k, v) { if (k === 'name') this.ui.nw.name = v; else { sv.prefs[k] = +v; sv.savePrefs(); snd.setVolume(sv.prefs.music, sv.prefs.sfx); } },
+  input(k, v) { if (k === 'clock') { this.photoOn.clock = +v; this.world.fixedClock = +v; } else if (k === 'name') this.ui.nw.name = v; else { sv.prefs[k] = +v; sv.savePrefs(); snd.setVolume(sv.prefs.music, sv.prefs.sfx); } },
   // Pay, trading surplus first when allowed.
   afford(cost, fn) { const g = this.g; if (!g.can(cost)) { const plan = this.prefs.autoTrade && g.coverPlan(cost); if (plan && g.cover(cost)) this.ui.toast('Traded ' + plan.map(([a, b, x, y]) => `${fmt(x)} ${RES[a].name.toLowerCase()} for ${fmt(y)} ${RES[b].name.toLowerCase()}`).slice(0, 2).join(', '), false, 'swap'); else { const m = Object.keys(cost).filter((r) => g.s.res[r] < cost[r]); this.ui.toast('Not enough ' + m.map((r) => RES[r].name.toLowerCase()).join(' and '), true); snd.play('no'); return false; } } return fn(); },
   act(a, v) {
@@ -34,8 +35,20 @@ const app = {
       case 'demolish': ui.open('confirm', { title: `Remove ${g.nameOf(g.s.tiles[v].type, g.s.tiles[v].tier)}?`, text: 'You get half of its value back.', yes: 'Remove it', fn: () => { this.unselect(); g.demolish(v); } }); break;
       case 'move': this.place({ move: v }); break;
       case 'menu': sv.getVersion().then((v) => { if (v) { this.version = v; if (ui.panel === 'menu') ui.render(); } }); // falls through
-      case 'tech': case 'world': case 'city': case 'space': case 'help': snd.play('tap'); if (this.placing) this.stop(); this.unselect(); if (a === 'tech') ui.tage = g.s.age; ui.open(a); break;
+      case 'tech': case 'world': case 'city': case 'space': case 'folk': case 'season': case 'help': snd.play('tap'); if (this.placing) this.stop(); this.unselect(); if (a === 'tech') ui.tage = g.s.age; ui.open(a); break;
       case 'age': snd.play('tap'); ui.open('age'); break;
+      case 'ftab': ui.ftab = v; snd.play('tap'); again(); break;
+      case 'askDone': if (g.finishAsk(+v)) { snd.play('quest'); if (ui.panel === 'folk') again(); } break;
+      case 'askSwap': g.swapAsk(+v); snd.play('tap'); again(); break;
+      case 'offer': ui.open('offer'); break;
+      case 'invite': if (g.invite(v)) { snd.play('tech'); ui.close(); ui.toast(`${PEOPLE.find((p) => p.id === v).name} moves in`, false, 'renown'); this.next(); } break;
+      case 'tripGo': this.afford(g.expedCost(), () => g.startTrip()) && ui.open('trip'); break;
+      case 'tripDo': { const ok = g.tripChoose(+v); if (ok == null) { ui.toast('You cannot afford that', true); snd.play('no'); } else { snd.play(ok ? 'coin' : 'no'); ui.render(); } break; }
+      case 'tripEnd': g.endTrip(); ui.close(); snd.play('quest'); this.next(); break;
+      case 'photo': ui.close(); this.unselect(); ui.tray = false; ui.buildTray(); this.photoOn = { clock: g.s.clock, season: g.season(), weather: g.s.weather.type === 'storm' ? 'rain' : g.s.weather.type, tilt: false }; w.fixedClock = g.s.clock; w.look = this.photoOn; ui.set('top', null); w.terrain.border.visible = false; ui.hud(); ui.photoBar(); break;
+      case 'phS': this.photoOn.season = +v; snd.play('tap'); ui.photoBar(); break; case 'phW': this.photoOn.weather = v; snd.play('tap'); ui.photoBar(); break; case 'phT': this.photoOn.tilt = !this.photoOn.tilt; w.tilt = this.photoOn.tilt ? 1 : 0; snd.play('tap'); ui.photoBar(); break;
+      case 'phX': this.endPhoto(); break;
+      case 'phGo': w.photo().then(async (b) => { g.s.stats.photos = (g.s.stats.photos || 0) + 1; snd.play('claim'); const f = new File([b], g.s.name.replace(/[^\w -]/g, '') + '.jpg', { type: 'image/jpeg' }); if (touch && navigator.canShare?.({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch { /* closed */ } } else { const u = URL.createObjectURL(b), l = document.createElement('a'); l.href = u; l.download = f.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); } }); break;
       case 'res': snd.play('tap'); ui._ta = null; ui.open('trade', v); break;
       case 'close': ui.close(); break;
       case 'tage': ui.tage = +v; again(); break;
@@ -76,12 +89,16 @@ const app = {
       case 'yes': { const o = ui.arg; ui.close(); o.fn(); break; } case 'no': { const o = ui.arg; o.onNo?.(); o.back ? ui.open(o.back) : ui.close(); break; }
     }
   },
+  endPhoto() { this.photoOn = null; const w = this.world; w.fixedClock = undefined; w.look = null; w.tilt = 0; w.terrain.border.visible = true; this.ui.photoBar(); this.ui.hud(); },
+  // Show a big card only when nothing else is open; otherwise a small message.
+  card(name, arg, text, icon) { const ui = this.ui; if (!ui.panel && !this.placing && !ui.tray && !$('#moment')) ui.open(name, arg); else ui.toast(text, false, icon); },
+  badges() { const h = (sv.prefs.badges ||= {}); for (const b of BADGES) if (!h[b.id] && b.c(this.g.s, this.g)) { h[b.id] = 1; sv.savePrefs(); this.ui.toast(`Badge: ${b.name}`, false, 'renown'); snd.play('quest'); return; } },
   markSeen() { for (const t in BUILDINGS) if (BUILDINGS[t].cat === this.ui.cat && this.g.unlocked(t)) this.seenB.add(t); },
   place(t) { this.unselect(); this.placing = t; this.ui.tray = false; this.ui.buildTray(); this.world.showPlacement(t); this.ui.placeBar(); this.ui.hud(); },
   stop() { const wasBuild = this.placing && !this.placing.move; this.placing = null; this.world.clearPlacement(); this.ui.placeBar(); if (wasBuild) { this.ui.tray = true; this.ui.buildTray(); } this.ui.hud(); },
   select(k) { this.sel = k; this.world.select(k, isLand(this.g.s.terr[k]) || this.g.s.owned[k] ? 0xffffff : 0xffffff); this.ui.sheet(k); this.ui.refreshCosts(); }, unselect() { if (this.sel) { this.sel = null; this.world.select(null); this.ui.sheet(null); } },
   tap(x, y) {
-    const g = this.g, w = this.world; snd.startAudio(); if (this.mode !== 'play' || this.cinema || this.ui.panel) return; const k = w.pick(x, y, !!this.placing); if (!k) { this.unselect(); return; }
+    const g = this.g, w = this.world; snd.startAudio(); if (this.mode !== 'play' || this.cinema || this.photoOn || this.ui.panel) return; const k = w.pick(x, y, !!this.placing); if (!k) { this.unselect(); return; }
     if (this.placing) { const p = this.placing; if (p.move) { if (g.move(p.move, k)) { this.placing = null; w.clearPlacement(); this.ui.placeBar(); snd.play('build'); this.ui.hud(); } else snd.play('no'); return; }
       if (!w.valid?.has(k)) { if (!g.s.owned[k] && g.canClaim(k)) { this.placing = null; w.clearPlacement(); this.ui.placeBar(); this.select(k); this.ui.hud(); } else { this.ui.toast(g.whyNot(p, k) || 'Not here', true); snd.play('no'); } return; }
       if (this.afford(g.buildCost(p), () => g.build(p, k))) { if (BUILDINGS[p].unique) { this.placing = null; w.clearPlacement(); this.ui.placeBar(); } else { w.showPlacement(p); this.ui.placeBar(); } this.ui.hud(); } return; }
@@ -96,24 +113,32 @@ const app = {
       else if (t === 'event') { if (!ui.panel && !this.placing && !ui.tray) ui.open('event'); } else if (t === 'raidWarn') { snd.play('horn'); this.speed = 1; } else if (t === 'raidStart') { snd.play('horn'); const [q, r] = d.k.split(',').map(Number); if (!ui.panel && !this.placing) this.world.focus(...(({ x, z }) => [x * 0.6, z * 0.6])(xy(q, r)), 42); }
       else if (t === 'raidOver' && !d.paid) { if (d.won) { snd.play('quest'); ui.toast(`Raid beaten${d.hits ? `, ${d.hits} damaged` : ''}. Loot: ${Object.entries(d.loot).map(([a, b]) => fmt(b) + ' ' + RES[a].name.toLowerCase()).join(', ')}`, false, 'army'); } else { snd.play('no'); ui.toast(`The raiders left with some of your supplies. ${d.hits} buildings are damaged.`, true); } }
       else if (t === 'launch') snd.play('rocket');
+      else if (t === 'perfect') { snd.play('tech'); const p = this.world.project(d.k, 2); ui.pop(p.x, p.y, 'Perfect spot!'); }
+      else if (t === 'quarter') { snd.play('quest'); const q = QUARTERS.find((x) => x.id === d.q); ui.toast(`${q.name}: a new quarter with +20%`, false, 'flag'); }
+      else if (t === 'natural') { snd.play('age'); ui.toast(`You found ${SITES[d.id].name.replace(/^The/, 'the')}`, false, 'renown'); }
+      else if (t === 'artifact') { snd.play('tech'); if (ui.panel !== 'trip') this.card('found', d, `Treasure found: ${d.a.name}`, 'renown'); }
+      else if (t === 'loot') { snd.play('coin'); ui.toast(`${d.title}: ${Object.entries(d.g).map(([a, b]) => fmt(b) + ' ' + RES[a].name.toLowerCase()).join(', ')}`); }
+      else if (t === 'renown' && d.up) snd.play('quest'); else if (t === 'season') ui.toast(['Spring is here', 'Summer begins', 'Harvest time: farms +30%', 'Winter comes: farms rest'][d.q], false, ['spring', 'summer', 'autumn', 'winter'][d.q]);
+      else if (t === 'bolt') { snd.play('thunder'); if (d.k) ui.toast(`Lightning hit your ${g.nameOf(g.s.tiles[d.k].type, g.s.tiles[d.k].tier)}`, true); } else if (t === 'weather') snd.setRain(d.type === 'rain' ? 0.6 : d.type === 'storm' ? 1 : 0);
     });
   },
   // Show whatever is waiting for a decision.
-  next() { const s = this.g.s, ui = this.ui; if (this.cinema || $('#moment') || ui.panel) return; if (s.choosing) ui.open('policy'); else if (s.event && !this.placing && !ui.tray) ui.open('event'); },
+  next() { const s = this.g.s, ui = this.ui; if (this.cinema || this.photoOn || $('#moment') || ui.panel) return; if (s.choosing) ui.open('policy'); else if (s.trip) ui.open('trip'); else if (s.offer && !this.placing && !ui.tray && s.raid?.phase !== 'fight') ui.open('offer'); else if (s.event && !this.placing && !ui.tray) ui.open('event'); },
   showSpace(m, replay) { this.cinema = true; this.replay = replay; this.space ||= new Space(this.world.r); this.space.show(m.id); this.inSpace = m; this.ui.clearAll(); this.ui.spaceCap(m); if (m.win) snd.play('win'); },
   endSpace() { const m = this.inSpace; this.inSpace = null; this.cinema = false; this.ui.set('space', null); this.ui.hud(); if (m.win && !this.replay) { sv.prefs.legacy = (sv.prefs.legacy || 0) + 1; sv.savePrefs(); this.ui.victory(); this.world.celebrate({ x: 0, z: 0 }, 24); snd.play('age'); } else if (!this.replay) this.ui.toast(`${m.name} complete`, false, 'star'); sv.saveGame(this.g, this.slot); },
-  start(g, fresh) { this.g = g; this.mode = 'play'; this.paused = false; this.speed = 1; this.placing = null; this.sel = null; this.cinema = false; this.world.fixedClock = undefined; this.world.anims.length = 0; this.ui.clearAll(); this.ui._ms = null; this.ui.pv = undefined; this.ui.atk = null; this.seenB = new Set(Object.keys(BUILDINGS).filter((t) => g.unlocked(t))); this.world.cultureColor = CULTURES.find((c) => c.id === g.s.culture).color; this.world.load(g); this.listen(g); snd.setMusicAge(g.s.age); Object.assign(this.world.want, { x: 0, z: 0, d: fresh ? 26 : 40, yaw: 0.5, pitch: 0.86 }); if (fresh) { Object.assign(this.world.view, { d: 78, yaw: 1.7 }); this.ui.cat = 'city'; } this.ui.hud(); sv.saveGame(g, this.slot); this.next(); },
-  async titleScreen() { this.mode = 'title'; this.g = null; this.ui.clearAll(); this.demoAge = 3; this.demo(); this.ui.title([null, null, null]); const s = await sv.listSlots(); if (this.mode === 'title') this.ui.title(s); },
-  demo() { const g = showcase(this.demoAge, [11, 222, 5][this.demoAge % 3], CULTURES[this.demoAge % 6].id); this.demoG = g; this.world.load(g); this.world.fixedClock = [0.4, 0.68, 0.42, 0.36, 0.69, 0.4, 0.45, 0.93, 0.9][this.demoAge]; Object.assign(this.world.want, { x: 0, z: 0, d: 34 + this.demoAge * 1.5, pitch: 0.62 }); Object.assign(this.world.view, { x: 0, z: 0, d: 34 + this.demoAge * 1.5, pitch: 0.62 }); this.demoT = 0; document.documentElement.style.setProperty('--acc', AGES[this.demoAge].accent); },
+  start(g, fresh) { this.g = g; this.mode = 'play'; this.paused = false; this.speed = 1; this.placing = null; this.sel = null; this.cinema = false; this.world.look = null; this.world.fixedClock = undefined; this.world.anims.length = 0; this.ui.clearAll(); this.ui._ms = null; this.ui.pv = undefined; this.ui.atk = null; this.seenB = new Set(Object.keys(BUILDINGS).filter((t) => g.unlocked(t))); this.world.cultureColor = CULTURES.find((c) => c.id === g.s.culture).color; this.world.load(g); this.listen(g); snd.setMusicAge(g.s.age); Object.assign(this.world.want, { x: 0, z: 0, d: fresh ? 26 : 40, yaw: 0.5, pitch: 0.86 }); if (fresh) { Object.assign(this.world.view, { d: 78, yaw: 1.7 }); this.ui.cat = 'city'; } this.ui.hud(); sv.saveGame(g, this.slot); snd.setRain(0); if (!fresh && g.s.time > 30 && sv.prefs.news !== '1.1') this.ui.open('news'); sv.prefs.news = '1.1'; sv.savePrefs(); this.next(); },
+  async titleScreen() { this.photoOn = null; snd.setRain(0); if (this.world.look) { this.world.look = null; this.world.tilt = 0; } this.mode = 'title'; this.g = null; this.ui.clearAll(); this.demoAge = 3; this.demo(); this.ui.title([null, null, null]); const s = await sv.listSlots(); if (this.mode === 'title') this.ui.title(s); },
+  demo() { const g = showcase(this.demoAge, [11, 222, 5][this.demoAge % 3], CULTURES[this.demoAge % 6].id); this.demoG = g; this.world.load(g); this.world.fixedClock = [0.4, 0.68, 0.42, 0.36, 0.69, 0.4, 0.45, 0.93, 0.9][this.demoAge]; Object.assign(this.world.want, { x: 0, z: 0, d: 34 + this.demoAge * 1.5, pitch: 0.62 }); Object.assign(this.world.view, { x: 0, z: 0, d: 34 + this.demoAge * 1.5, pitch: 0.62 }); this.demoT = 0; this.world.look = { season: [1, 0, 1, 2, 1, 3, 0, 1, 2][this.demoAge], weather: this.demoAge === 5 ? 'snow' : 'clear' }; this.world.tickSeason(0, g, true); document.documentElement.style.setProperty('--acc', AGES[this.demoAge].accent); },
 };
 const await_ = (p) => p, xy = (q, r) => ({ x: 3 * Math.sqrt(3) * (q + r / 2), z: 4.5 * r });
 // A ready-made city for the title screen.
 function showcase(age, seed, culture) {
   const g = Game.create({ seed, culture }), s = g.s; s.age = age; for (const t of TECHS) if (t.age <= age) s.techs[t.id] = 1; for (const k in s.res) s.res[k] = 1e12; s.tiles['0,0'].tier = age; for (const k in s.terr) if (dist(...k.split(',').map(Number)) <= 3.5 + age * 0.45) s.owned[k] = 1;
-  let R = 7; const rnd = () => (R = R * 16807 % 2147483647) / 2147483647; for (const t of Object.keys(BUILDINGS).filter((t) => t !== 'center' && g.unlocked(t))) for (let i = 0; i < (BUILDINGS[t].unique ? 1 : t === 'house' ? 6 + age : t === 'coal' && age > 6 ? 0 : 1); i++) { let b = null, v = -9; for (const k in s.owned) if (!g.whyNot(t, k)) { const o = g.siteBonus(t, k), e = o.prod + o.pop + o.amen + rnd() * 0.5 - dist(...k.split(',').map(Number)) * 0.12 - (s.terr[k] === 'forest' ? 0.5 : 0); if (e > v) { v = e; b = k; } } if (b) g.build(t, b); } s.owned = {}; g.dirty = true; return g;
+  let R = 7; const rnd = () => (R = R * 16807 % 2147483647) / 2147483647; for (const t of Object.keys(BUILDINGS).filter((t) => t !== 'center' && g.unlocked(t))) for (let i = 0; i < (BUILDINGS[t].unique ? 1 : t === 'house' ? 6 + age : t === 'coal' && age > 6 ? 0 : 1); i++) { let b = null, v = -9; for (const k in s.owned) if (!g.whyNot(t, k)) { const o = g.siteBonus(t, k), e = o.prod + o.pop + o.amen + rnd() * 0.5 - dist(...k.split(',').map(Number)) * 0.12 - (s.terr[k] === 'forest' ? 0.5 : 0); if (e > v) { v = e; b = k; } } if (b) g.build(t, b); } s.owned = {}; for (const k in s.sites) if (s.sites[k] === 'ruins') delete s.sites[k]; g.dirty = true; return g;
 }
 
 // ---------- fingers, mouse, keys
+let pressing = false; for (const [e, v] of [['pointerdown', true], ['pointerup', false], ['pointercancel', false]]) addEventListener(e, () => { if (v) pressing = true; else setTimeout(() => { pressing = false; }, 60); }, true);
 const pts = new Map(); let moved = 0, pinch = null, downT = 0;
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => { snd.startAudio(); canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY, b: e.button }); if (pts.size === 1) { moved = 0; downT = performance.now(); } else { moved = 99; pinch = null; } });
@@ -127,7 +152,7 @@ canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel
 for (const t of ['gesturestart', 'dblclick']) document.addEventListener(t, (e) => e.preventDefault());
 const keys = new Set(); addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT' || e.metaKey || e.ctrlKey) return; const k = e.key.toLowerCase(); keys.add(k); if (app.mode !== 'play' || app.cinema) return;
-  if (k === 'escape') { if (app.placing) { app.stop(); app.ui.tray = false; app.ui.buildTray(); app.ui.hud(); } else if (app.ui.panel) { if ($('#panel [data-a=close]')) app.ui.close(); } else if (app.ui.tray) app.act('closeTray'); else app.unselect(); return; } if (app.ui.panel && !'btmc'.includes(k)) return; if (['policy', 'event', 'battle', 'confirm'].includes(app.ui.panel)) return;
+  if (k === 'escape') { if (app.photoOn) app.endPhoto(); else if (app.placing) { app.stop(); app.ui.tray = false; app.ui.buildTray(); app.ui.hud(); } else if (app.ui.panel) { if ($('#panel [data-a=close]')) app.ui.close(); } else if (app.ui.tray) app.act('closeTray'); else app.unselect(); return; } if (app.ui.panel && !'btmc'.includes(k)) return; if (app.photoOn || ['policy', 'event', 'battle', 'confirm', 'offer', 'trip', 'found', 'news'].includes(app.ui.panel)) return;
   if (k === ' ') { e.preventDefault(); app.act('speed', '0'); } else if (k === '1' || k === '2' || k === '3') app.act('speed', { 1: '1', 2: '2', 3: '4' }[k]); else if (k === 'b') app.act('build'); else if (k === 't') app.act('tech'); else if (k === 'm') app.act('world'); else if (k === 'c') app.act('city');
 }); addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase())); addEventListener('blur', () => { keys.clear(); pts.clear(); pinch = null; });
 
@@ -141,9 +166,9 @@ function step(dt) {
   const w = app.world, ui = app.ui; if (app.inSpace) { app.space.frame(dt); snd.tickMusic(); return; }
   if (app.mode === 'title') { app.demoT += dt; w.want.yaw += dt * 0.055; w.view.yaw = w.want.yaw; if (app.demoT > 13) { app.demoAge = (app.demoAge + 1) % 9; app.demo(); } w.frame(dt, app.demoG); snd.tickMusic(); return; }
   const g = app.g, sp = 26 * dt; let kx = 0, ky = 0; if (keys.has('a') || keys.has('arrowleft')) kx += 1; if (keys.has('d') || keys.has('arrowright')) kx -= 1; if (keys.has('w') || keys.has('arrowup')) ky += 1; if (keys.has('s') || keys.has('arrowdown')) ky -= 1; if ((kx || ky) && !app.cinema) w.pan(kx * sp * 34, ky * sp * 34); if (keys.has('q')) w.want.yaw += dt * 1.6; if (keys.has('e')) w.want.yaw -= dt * 1.6;
-  const hold = app.paused || app.cinema || $('#moment') || ['policy', 'event', 'battle', 'confirm', 'menu', 'help'].includes(ui.panel); if (!hold) g.tick(dt * (g.s.raid?.phase === 'fight' ? Math.min(2, app.speed) : app.speed));
+  const hold = app.paused || app.cinema || $('#moment') || ['policy', 'event', 'battle', 'confirm', 'menu', 'help', 'offer', 'trip', 'found', 'news', 'season'].includes(ui.panel) || app.photoOn; if (!hold) g.tick(dt * (g.s.raid?.phase === 'fight' ? Math.min(2, app.speed) : app.speed));
   if (g.s.raid?.phase === 'fight' && g.s.raid.shots?.length) snd.play('sword'); w.frame(dt, g); snd.tickMusic();
-  uiT += dt; if (uiT > 0.25 && !app.cinema) { uiT = 0; ui.hud(); ui.tradeLive(); app.next(); if (app.sel && !ui.panel) for (const [r, v] of Object.entries(g.rates().per[app.sel] || {})) if (r !== 'use') { const n = $(`#sheet [data-per=${r}]`); if (n) { const x = '+' + fmt(v); if (n.textContent !== x) n.textContent = x; } } }
+  uiT += dt; if (uiT > 0.25 && !app.cinema) { uiT = 0; ui.hud(); ui.tradeLive(); app.next(); app.badges(); if (ui.panel === 'folk' && ui.ftab === 'asks' && !pressing) ui.render(); if (app.sel && !ui.panel) for (const [r, v] of Object.entries(g.rates().per[app.sel] || {})) if (r !== 'use') { const n = $(`#sheet [data-per=${r}]`); if (n) { const x = '+' + fmt(v); if (n.textContent !== x) n.textContent = x; } } }
   saveT += dt; if (saveT > 25 && !app.cinema) { saveT = 0; sv.saveGame(g, app.slot); }
 }
 addEventListener('resize', () => app.world?.resize()); addEventListener('pagehide', () => { if (app.mode === 'play' && !document.hidden) sv.saveGame(app.g, app.slot, true); });

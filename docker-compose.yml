@@ -1,7 +1,7 @@
 name: ember-to-orbit
 services:
   ember-to-orbit:
-    image: ghcr.io/navidkh/ember-to-orbit:1.0.0
+    image: ghcr.io/navidkh/ember-to-orbit:1.1.0
     container_name: ember-to-orbit
     restart: unless-stopped
     ports:

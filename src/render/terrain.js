@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { SIZE, corner, toWorld, key, DIRS, noise2, rng, dist } from '../hex.js';
 import { RADIUS } from '../mapgen.js';
 import { isLand } from '../sim.js';
-import { Kit, kitMaterial, U } from './kit.js';
-import { NATURE, shape } from './models.js';
+import { Kit, kitMaterial, U, WORLD_GLSL, worldUniforms } from './kit.js';
+import { NATURE, SITE_MODELS, shape } from './models.js';
 
 const COLS = { grass: 0x86ad52, fertile: 0x7a8a3e, forest: 0x5f8a44, hills: 0x98a064, mountain: 0x85866f, sand: 0xe6d2a0, water: 0xd9c795, deep: 0x5f8f8f };
 const N = 5; // subdivisions per hex triangle
@@ -15,7 +15,7 @@ export class Terrain {
   }
   setup(s) {
     this.s = s; this.n = noise2(s.seed + 3); this.group.clear();
-    this.cc = {}; this.buildGround(); this.buildWater(); this.buildNature(); this.border = null; this.roads = null; this.updateTerritory(); this.updateRoads();
+    this.cc = {}; this.buildGround(); this.buildWater(); this.buildNature(); this.buildSites(); this.border = null; this.roads = null; this.updateTerritory(); this.updateRoads();
   }
   tileH(k) { const t = this.s.terr[k]; return !t ? -3 : t === 'deep' ? -2.4 : t === 'water' ? -1.05 : 0; }
   // height of a hex corner: the lowest neighbour pulls it down, so coasts slope into the sea
@@ -41,9 +41,11 @@ export class Terrain {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3)); this.own = new Float32Array(pos.length / 3); g.setAttribute('own', new THREE.BufferAttribute(this.own, 1)); g.computeVertexNormals();
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95 });
     m.onBeforeCompile = (sh) => {
+      worldUniforms(sh);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float own; varying float vOwn; varying vec3 vWp;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOwn = own; vWp = position;');
       sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-        varying float vOwn; varying vec3 vWp;
+        varying float vOwn; varying vec3 vWp; float wetP = 0.;
+        ${WORLD_GLSL}
         float h2(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
         float ns(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h2(i),h2(i+vec2(1,0)),f.x), mix(h2(i+vec2(0,1)),h2(i+vec2(1,1)),f.x), f.y); }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
@@ -53,7 +55,15 @@ export class Terrain {
         float un = 1. - smoothstep(0., 1., vOwn); float lum = dot(diffuseColor.rgb, vec3(.3,.6,.1));
         diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, vec3(lum) * vec3(.95,1.,1.), .26) * .84, un);
         if (vWp.y < ${SEA.toFixed(2)}) diffuseColor.rgb *= mix(vec3(1.), vec3(.42,.72,.78), clamp((${SEA.toFixed(2)} - vWp.y) * 1.3, 0., 1.));
-        else diffuseColor.rgb *= mix(.8, 1., smoothstep(${SEA.toFixed(2)}, ${(SEA + 0.14).toFixed(2)}, vWp.y));`);
+        else diffuseColor.rgb *= mix(.8, 1., smoothstep(${SEA.toFixed(2)}, ${(SEA + 0.14).toFixed(2)}, vWp.y));
+        if (vWp.y > ${SEA.toFixed(2)}) {
+          float gl2 = dot(diffuseColor.rgb, vec3(.3,.6,.1)); float grn = smoothstep(.0,.12, diffuseColor.g - diffuseColor.r*.92);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(gl2*1.45, gl2*1.02, gl2*.3), grn * uAutumn * (.35 + .5*g1));
+          diffuseColor.rgb *= cloudShade(vWp.xz) * (1. - .28*uWet);
+          float pud = uWet * smoothstep(.62,.7,ns(vWp.xz*.9+3.)) * smoothstep(-.03,.0,vWp.y); diffuseColor.rgb *= 1.-.35*pud; wetP = pud;
+          float sn = uSnow * smoothstep(${(SEA + 0.1).toFixed(2)}, ${(SEA + 0.34).toFixed(2)}, vWp.y) * smoothstep(.12,.42, g2*.5+uSnow*.62); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.84,.89,.97)*(.9+.12*g3)*cloudShade(vWp.xz)*(un>.5?.88:1.), sn*.95);
+        }`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, .06, wetP);');
     };
     this.ground = new THREE.Mesh(g, m); this.ground.receiveShadow = true; this.group.add(this.ground);
   }
@@ -69,13 +79,13 @@ export class Terrain {
     void cell; const tex = new THREE.DataTexture(data, S, S); tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.needsUpdate = true;
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, fog: true,
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uDepth: { value: null }, uTime: { value: 0 }, uR: { value: R }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uSky: { value: new THREE.Color(0.6, 0.8, 1) }, uDay: { value: 1 } }]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uDepth: { value: null }, uTime: { value: 0 }, uR: { value: R }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color(1, 1, 1) }, uSky: { value: new THREE.Color(0.6, 0.8, 1) }, uDay: { value: 1 }, uSnow: { value: 0 }, uRain: { value: 0 } }]),
       vertexShader: `varying vec3 vW;
 #include <fog_pars_vertex>
         void main(){ vec4 w = modelMatrix * vec4(position,1.); vW = w.xyz; vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
 #include <fog_vertex>
         }`,
-      fragmentShader: `varying vec3 vW; uniform sampler2D uDepth; uniform float uTime, uR, uDay; uniform vec3 uSun, uSunCol, uSky;
+      fragmentShader: `varying vec3 vW; uniform sampler2D uDepth; uniform float uTime, uR, uDay, uSnow, uRain; uniform vec3 uSun, uSunCol, uSky;
 #include <common>
         #include <fog_pars_fragment>
         float h(vec2 p){ return fract(sin(dot(p, vec2(12.98,78.23)))*43758.5); }
@@ -89,6 +99,10 @@ export class Terrain {
           vec3 col = mix(shal, mid, smoothstep(.05,.42,d)); col = mix(col, deep, smoothstep(.4,1.,d)); col *= .28 + .72*uDay;
           float fr = pow(1.-max(dot(nn,V),0.), 4.); col = mix(col, uSky, clamp(fr*.75+.05,0.,.8));
           vec3 H = normalize(uSun+V); float sp = pow(max(dot(nn,H),0.), 210.); col += uSunCol*sp*1.5;
+          float gt = pow(n(vW.xz*7.+uTime*vec2(.9,.6))*n(vW.xz*9.3-uTime*vec2(.7,.8)), 5.); col += uSunCol*gt*2.4*uDay*smoothstep(.1,.4,d);
+          vec2 q = vW.xz*.032 + uTime*vec2(.016,.007); float cs = n(q)*.65+n(q*2.3+7.)*.35; col *= 1.-smoothstep(.52,.74,cs)*.22*uDay;
+          if (uRain > .01) { vec2 g=vW.xz*1.6; vec2 id=floor(g); vec2 f=fract(g)-.5; float ph=fract(uTime*1.1+h(id)); float rr=length(f-(vec2(h(id+3.),h(id+7.))-.5)*.4); col += vec3(.35)*uRain*smoothstep(.04,.0,abs(rr-ph*.4))*(1.-ph)*uDay; }
+          float ice = uSnow * smoothstep(.2,.1,d + (n(vW.xz*.8)-.5)*.2); col = mix(col, vec3(.74,.86,.93)*(.3+.7*uDay)*(.9+.14*n(vW.xz*3.)), ice*.85);
           float fo = sin(d*46. - uTime*1.5 + n(vW.xz*.9)*5.); float band = smoothstep(.2,.02,d) * smoothstep(.45,.95,fo) * .6; float edge = smoothstep(.055,.012,d) * (.65+.35*n(vW.xz*3.+uTime*.5));
           float foam = clamp(band*n(vW.xz*2.3+uTime*.2)*1.5 + edge,0.,1.); col = mix(col, vec3(.97,.99,1.)*(.3+.7*uDay), foam*.85);
           gl_FragColor = vec4(col, max(mix(.5,.95,smoothstep(0.,.45,d)), foam*.85));
@@ -102,18 +116,22 @@ export class Terrain {
     if (this.nature) { this.nature.forEach((m) => { this.group.remove(m); m.dispose(); }); }
     const s = this.s, list = {}, put = (t, x, z, sc, ry, y = 0) => (list[t] ||= []).push([x, y, z, sc, ry]);
     for (const k in s.terr) {
-      const [q, r] = k.split(',').map(Number), w = toWorld(q, r), t = s.terr[k], b = s.tiles[k], R = rng(s.seed + q * 7919 + r * 104729); const rs = [R(), R(), R(), R()];
+      const [q, r] = k.split(',').map(Number), w = toWorld(q, r), t = s.terr[k], b = s.tiles[k] || s.sites?.[k], R = rng(s.seed + q * 7919 + r * 104729); const rs = [R(), R(), R(), R()];
       const spot = (rad) => { const a = R() * 6.283, d = Math.sqrt(R()) * rad; return [w.x + Math.cos(a) * d, w.z + Math.sin(a) * d]; };
       if (t === 'forest') { const pine = this.n(w.x * 0.05, w.z * 0.05, 2) > 0.5; for (let i = 0; i < 11; i++) { const [x, z] = spot(2.45); if (!b) put(R() < (pine ? 0.8 : 0.15) ? 'pine' : R() < 0.8 ? 'oak' : 'birch', x, z, 0.95 + R() * 0.65, R() * 6); } }
       else if (t === 'mountain') { if (!b) put('peak', w.x, w.z, 0.92 + rs[0] * 0.32, rs[1] * 6); }
       else if (t === 'hills') { if (!b) { put('hill', w.x, w.z, 0.95 + rs[0] * 0.3, rs[1] * 6); if (rs[2] < 0.5) put('pine', w.x + 1.5, w.z + 1, 0.8, 0); } }
-      else if (!b && (t === 'grass' || t === 'fertile')) { for (let i = 0; i < 4; i++) { const [x, z] = spot(2.3); put(R() < 0.35 ? 'flower' : 'tuft', x, z, 0.9 + R() * 0.6, R() * 6); } if (rs[0] < 0.22) { const [x, z] = spot(1.8); put('oak', x, z, 0.8 + R() * 0.5, R() * 6); } if (rs[1] < 0.1) { const [x, z] = spot(1.8); put('rock', x, z, 0.8 + R() * 0.7, R() * 6); } }
+      else if (!b && (t === 'grass' || t === 'fertile')) { for (let i = 0; i < (this.grass ?? 16); i++) { const [x, z] = spot(2.55); put(R() < 0.14 ? 'flower' : 'tuft', x, z, 0.9 + R() * 0.6, R() * 6); } if (rs[0] < 0.22) { const [x, z] = spot(1.8); put('oak', x, z, 0.8 + R() * 0.5, R() * 6); } if (rs[1] < 0.1) { const [x, z] = spot(1.8); put('rock', x, z, 0.8 + R() * 0.7, R() * 6); } }
       else if (t === 'sand' && !b) { if (rs[0] < 0.5) { const [x, z] = spot(1.6); put('palm', x, z, 0.95 + R() * 0.4, R() * 6); } if (rs[1] < 0.3) { const [x, z] = spot(1.6); put('rock', x, z, 0.7, R() * 6); } }
       else if (t === 'water' && !b && rs[0] < 0.1) { const [x, z] = spot(1.4); put('rock', x, z, 1.7, R() * 6, -0.5); }
     }
-    this.mats ||= { sway: kitMaterial({ sway: true }), still: kitMaterial() }; this.geos ||= Object.fromEntries(Object.keys(NATURE).map((t) => [t, shape(NATURE[t])]));
+    this.mats ||= { sway: kitMaterial({ sway: true }), still: kitMaterial(), site: kitMaterial({ detail: false }) }; this.geos ||= Object.fromEntries(Object.keys(NATURE).map((t) => [t, shape(NATURE[t])]));
     this.nature = []; const m4 = new THREE.Matrix4(), qn = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
     for (const t in list) { const l = list[t], still = t === 'peak' || t === 'rock' || t === 'hill', im = new THREE.InstancedMesh(this.geos[t], still ? this.mats.still : this.mats.sway, l.length); l.forEach(([x, y, z, sc, ry], i) => { im.setMatrixAt(i, m4.compose(new THREE.Vector3(x, y, z), qn.setFromAxisAngle(up, ry), new THREE.Vector3(sc, sc * (still ? 1 : 0.9 + ((i * 7) % 10) / 40), sc))); const v = 0.9 + ((i * 37) % 20) / 100; im.setColorAt(i, c.setRGB(v, v, v * 0.97)); }); im.castShadow = t !== 'tuft' && t !== 'flower'; im.receiveShadow = true; im.frustumCulled = false; this.nature.push(im); this.group.add(im); }
+  }
+  buildSites() {
+    for (const m of this.sites || []) this.group.remove(m.obj); this.sites = []; const s = this.s;
+    for (const k in s.sites || {}) { const id = s.sites[k], [q, r] = k.split(',').map(Number), w = toWorld(q, r); this.siteCache ||= {}; const g = (this.siteCache[id] ||= shape(SITE_MODELS[id])); const obj = new THREE.Mesh(g, this.mats.site); obj.position.set(w.x, 0, w.z); obj.rotation.y = id === 'ruins' ? (q * 7 + r * 3) % 6 : 0; obj.castShadow = obj.receiveShadow = true; this.group.add(obj); this.sites.push({ obj, k, id, x: w.x, z: w.z }); }
   }
   updateTerritory() {
     const s = this.s; for (const k in this.ranges) { const [a, b] = this.ranges[k]; this.own.fill(s.owned[k] ? 1 : 0, a, b); } this.ground.geometry.attributes.own.needsUpdate = true;
@@ -140,5 +158,5 @@ export class Terrain {
     for (const n of this.graph.values()) k.cyl(n.x, 0, n.z, hw * 1.12, 0.052, col, { seg: 6 });
     this.roads = new THREE.Mesh(k.build(), this.mats.still); this.roads.receiveShadow = true; this.group.add(this.roads); this.nodes = [...this.graph.keys()];
   }
-  tick(t, sunDir, sunCol, sky, day) { const u = this.water.material.uniforms; u.uTime.value = t; u.uSun.value.copy(sunDir); u.uSunCol.value.copy(sunCol); u.uSky.value.copy(sky); u.uDay.value = day; }
+  tick(t, sunDir, sunCol, sky, day) { const u = this.water.material.uniforms; u.uSnow.value = U.snow.value; u.uRain.value = this.rain || 0; u.uTime.value = t; u.uSun.value.copy(sunDir); u.uSunCol.value.copy(sunCol); u.uSky.value.copy(sky); u.uDay.value = day; }
 }

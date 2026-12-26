@@ -14,7 +14,8 @@ function play(seed, difficulty, culture) {
     g.tick(1); idle += 1; if (idle > maxIdle) { maxIdle = idle; worst = `${AGES[s.age].name} @${(s.time / 60).toFixed(0)}m`; }
     if (s.choosing) { const p = { 1: 'corvee', 2: 'academy', 3: 'charter', 4: 'royalsoc', 5: 'magnates', 6: 'consumer', 7: 'robots', 8: 'pioneers' }[s.choosing]; g.choosePolicy(p); }
     if (s.event && !g.chooseEvent(0)) g.chooseEvent(1);
-    while (g.claimQuest());
+    while (g.claimQuest()); if (s.offer) g.invite(s.offer[0]); s.asks.forEach((a, i) => { if (g.askDone(a) && (a.kind !== 'give' || s.res[a.res] > a.amt * 2)) g.finishAsk(i); else if (s.time % 90 < 1) g.swapAsk(i); });
+    if (s.trip) { if (s.trip.done) g.endTrip(); else if (g.tripChoose(1) == null) g.tripChoose(0); } else if (s.time % 170 < 1 && s.age) g.startTrip();
     if (wait++ % 3) continue; // a human does not click every second
     const r = g.rates();
     if (s.age < 8 && g.advanceInfo().pop <= s.pop && g.advanceInfo().have >= 4) { if (buy(g.advanceInfo().cost, () => g.advance())) continue; }
@@ -40,11 +41,14 @@ function play(seed, difficulty, culture) {
     const p = s.world.provinces.filter((p) => g.canAttack(p)).sort((a, b) => a.tier - b.tier)[0]; if (p && g.units() > 6 && g.odds(s.army, p) > 0.9) { g.attack(p.id, { ...s.army }); act(); }
   }
   const r = g.rates();
-  if (V) console.log({ marks: marks.join(' '), res: Object.fromEntries(Object.entries(s.res).map(([a, b]) => [a, Math.round(b)])), hap: r.hap | 0, pop: s.pop | 0, jobs: r.jobs | 0, power: [r.supply | 0, r.demand | 0], n: g.tiles().length, prov: s.world.provinces.filter((p) => p.owner === 'you').length - 1, age: s.age, missions: Object.keys(s.missions).length, quest: s.quest });
+  if (V) console.log({ marks: marks.join(' '), res: Object.fromEntries(Object.entries(s.res).map(([a, b]) => [a, Math.round(b)])), hap: r.hap | 0, pop: s.pop | 0, jobs: r.jobs | 0, power: [r.supply | 0, r.demand | 0], n: g.tiles().length, lvl: s.level, people: s.people.length, arts: s.arts.length, quarters: Object.keys(s.quarters).length, asked: s.stats.asked, exped: s.stats.exped, perfect: s.stats.perfect, prov: s.world.provinces.filter((p) => p.owner === 'you').length - 1, age: s.age, missions: Object.keys(s.missions).length, quest: s.quest });
   console.log(`${s.won ? 'WON ' : 'FAIL'} seed ${seed} ${difficulty}/${culture}: ${(s.time / 60).toFixed(0)} min, longest quiet stretch ${maxIdle}s (${worst}), raids won ${raids.won} lost ${raids.lost} buildings hit ${raids.hits}`);
   if (JSON.stringify(s).includes('null,null') || Object.values(s.res).some((v) => !Number.isFinite(v))) { console.log('BAD NUMBERS'); return false; }
-  const again = new Game(JSON.parse(g.save())); again.tick(5); return s.won;
+  { const o = JSON.parse(g.save()); for (const f of ['sites', 'renown', 'level', 'people', 'offer', 'arts', 'asks', 'quarters', 'perfect', 'weather', 'exped', 'trip']) delete o[f]; const h = new Game(o); if (h.s.asks.length !== 3 || Object.keys(h.s.sites).some((k) => o.tiles[k])) { console.log('old save broke'); return false; } h.tick(30); }
+  const again = new Game(JSON.parse(g.save())); again.tick(5); if (maxIdle > 150) { console.log('too much waiting'); return false; } return s.won;
 }
 let ok = true;
-for (const [a, b, c] of [[11, 'normal', 'persia'], [222, 'normal', 'han'], [3333, 'hard', 'rome'], [44, 'peaceful', 'maya'], [5, 'normal', 'norse'], [987654, 'hard', 'nile']]) ok = play(a, b, c) && ok;
+// Whatever the age, a city with nothing but its centre must be able to afford a way to every resource.
+for (let age = 0; age < 9; age++) { const g = Game.create({ seed: 3 }), s = g.s; s.age = age; for (const t of TECHS) if (t.age <= age) s.techs[t.id] = 1; const have = new Set(['food', 'wood', 'stone', ...(age ? ['gold'] : [])]); for (let i = 0; i < 9; i++) for (const t in BUILDINGS) if (g.unlocked(t) && BUILDINGS[t].prod && Object.keys(g.costAt(t, g.maxTier(t))).every((r) => have.has(r))) Object.keys(BUILDINGS[t].prod).forEach((r) => have.add(r)); const need = ['food', 'wood', 'stone', 'science', ...(age >= 1 ? ['metal', 'gold'] : []), ...(age >= 5 ? ['parts'] : [])].filter((r) => !have.has(r)); if (need.length) { console.log('DEAD END', AGES[age].name, need); ok = false; } }
+for (const [a, b, c] of [[11, 'normal', 'persia'], [222, 'normal', 'han'], [3333, 'hard', 'rome'], [44, 'peaceful', 'maya'], [5, 'normal', 'norse'], [987654, 'hard', 'nile'], [77170, 'normal', 'maya']]) ok = play(a, b, c) && ok;
 process.exit(ok ? 0 : 1);
