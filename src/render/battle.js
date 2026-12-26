@@ -1,0 +1,43 @@
+// The battlefield: two armies face each other and act out every order.
+import * as THREE from 'three';
+import { shape, FOLK, NATURE } from './models.js';
+import { kitMaterial } from './kit.js';
+import { FX } from './fx.js';
+import { noise2, rng } from '../hex.js';
+const lerp = THREE.MathUtils.lerp, sm = THREE.MathUtils.smoothstep;
+export class BattleScene {
+  constructor(world) {
+    this.w = world; const s = (this.scene = new THREE.Scene()); s.fog = new THREE.Fog(0xcfe0e4, 45, 130); s.environment = world.scene.environment; s.environmentIntensity = 0.35; this.cam = new THREE.PerspectiveCamera(34, 1, 0.3, 700);
+    this.sun = new THREE.DirectionalLight(0xffe3b8, 3.3); this.sun.position.set(-26, 30, 18); this.sun.castShadow = true; this.sun.shadow.mapSize.setScalar(2048); const c = this.sun.shadow.camera; c.left = c.bottom = -26; c.right = c.top = 26; c.near = 1; c.far = 110; this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.04; s.add(this.sun, new THREE.HemisphereLight(0xcfe4ff, 0x8a7a50, 0.95));
+    this.mat = kitMaterial(); this.sway = kitMaterial({ sway: true }); this.fx = new FX(s); const sky = world.sky.clone(); this.sky = sky; s.add(sky); this.land();
+  }
+  land() {
+    const n = noise2(88), g = new THREE.PlaneGeometry(260, 260, 130, 130).rotateX(-Math.PI / 2), p = g.attributes.position, col = [], a = new THREE.Color(0x86a850), b = new THREE.Color(0xa99a5c), c = new THREE.Color(), H = (x, z) => { const d = Math.hypot(x * 0.8, z), e = sm(d, 22, 80); return e * (n(x * 0.03 + 9, z * 0.03 + 9, 3) * 24 - 3) + (n(x * 0.12, z * 0.12, 2) - 0.5) * 0.5 * sm(d, 6, 20); }; this.H = H;
+    for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i), y = H(x, z); p.setY(i, y); c.copy(a).lerp(b, n(x * 0.09 + 3, z * 0.09, 3) * 0.95).multiplyScalar(0.86 + n(x * 0.6, z * 0.6, 2) * 0.24); col.push(c.r, c.g, c.b); } g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setAttribute('glow', new THREE.Float32BufferAttribute(new Float32Array(p.count), 1)); g.computeVertexNormals(); const m = new THREE.Mesh(g, this.mat); m.receiveShadow = true; this.scene.add(m);
+    const R = rng(5), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), put = (t, k, fn, sc) => { const im = new THREE.InstancedMesh(shape(NATURE[t]), t === 'rock' || t === 'peak' ? this.mat : this.sway, k); for (let i = 0; i < k; i++) { const [x, z] = fn(); const v = sc * (0.75 + R() * 0.6); im.setMatrixAt(i, m4.compose(new THREE.Vector3(x, H(x, z) - 0.05, z), q.setFromAxisAngle(up, R() * 6.3), new THREE.Vector3(v, v, v))); } im.castShadow = t !== 'tuft'; im.receiveShadow = true; im.frustumCulled = false; this.scene.add(im); };
+    const ring = (a0, b0) => () => { const an = R() * 6.283, d = a0 + R() * (b0 - a0); return [Math.cos(an) * d * 1.15, Math.sin(an) * d]; }; put('pine', 190, ring(25, 75), 2); put('oak', 110, ring(23, 60), 2); put('peak', 9, ring(80, 105), 5.5); put('rock', 40, ring(8, 40), 1.1); put('tuft', 2400, () => [(R() - 0.5) * 80, (R() - 0.5) * 60], 1.15); put('flower', 260, () => [(R() - 0.5) * 60, (R() - 0.5) * 46], 1.2);
+  }
+  begin(f, myTier, foeTier, myCol, foeCol) {
+    for (const m of this.men || []) { this.scene.remove(m.im); m.im.dispose(); } this.t = 0; this.act = null; this.shots = []; this.men = []; this.cheer = 0; const cap = 34;
+    for (const side of [0, 1]) for (let k = 0; k < 3; k++) { const n0 = (side ? f.b0 : f.a0)[k], n = Math.min(cap, Math.ceil(n0)); if (!n) continue; const im = new THREE.InstancedMesh(shape(FOLK.soldier, side ? foeTier : myTier, k), this.mat, n); im.castShadow = true; im.frustumCulled = false; const c = new THREE.Color(side ? foeCol : myCol); const L = []; const row = k === 1 ? 2 : k === 0 ? 0 : 1, per = k === 2 ? 6 : 12; for (let i = 0; i < n; i++) { const r = Math.floor(i / per), inRow = Math.min(per, n - r * per), wing = k === 2 ? (i % 2 ? 1 : -1) * (7.6 + Math.floor((i % per) / 2) * 1.05) : ((i % per) - (inRow - 1) / 2) * 0.98; const z = k === 2 ? 5 + r * 1.3 : 4.4 + row * 1.35 + r * 1.02; L.push({ x: wing + Math.sin(i * 7.3) * 0.14, z: (side ? -1 : 1) * z, dead: 0, ph: (i * 0.37) % 1, i }); im.setColorAt(i, c.clone().multiplyScalar(0.88 + ((i * 7) % 5) * 0.05)); } this.scene.add(im); this.men.push({ im, side, k, n0, n, L, alive: n }); }
+    this.camA = 0;
+  }
+  // Play one round: o = result from the rules.
+  round(o) { this.act = { ...o, t: 0 }; const cut = () => { for (const m of this.men) { const left = Math.ceil(((m.side ? o.b : o.a)[m.k] / m.n0) * m.n - 0.02); m.next = Math.max(0, Math.min(m.alive, left)); } }; cut(); }
+  end(win) { this.cheer = win ? 1 : -1; }
+  frame(dt) {
+    this.t += dt; const T = this.t, A = this.act, m4 = (this._m ||= new THREE.Matrix4()), q = (this._q ||= new THREE.Quaternion()), e = (this._e ||= new THREE.Euler()), p = (this._p ||= new THREE.Vector3()), s1 = (this._s ||= new THREE.Vector3()); let clash = 0; const D = 2.9;
+    if (A) { A.t += dt; const x = A.t / D; clash = x < 0.32 ? sm(x, 0, 0.32) : x > 0.76 ? 1 - sm(x, 0.76, 1) : 1; if (A.t >= D) { for (const m of this.men) { m.alive = m.next; } this.act = null; this.onDone?.(); } }
+    for (const m of this.men) {
+      const dir = m.side ? 1 : -1, ord = A ? (m.side ? A.foe : A.order) : null, U = { charge: 2, volley: 1, hold: 0 }[ord], lead = m.k === U; let adv = 0; if (A) adv = ord === 'hold' ? (lead ? 1.1 : 0.4) : ord === 'charge' ? (m.k === 2 ? 5.4 : m.k === 0 ? 3.4 : 0.9) : (m.k === 1 ? 0.7 : m.k === 0 ? 2.1 : 1.3); const meet = A && (A.order === 'charge' || A.foe === 'charge'); if (A && !meet && ord !== 'volley' && m.k === 0) adv = 3.2;
+      m.L.forEach((u, i) => {
+        const dying = A && i >= m.next && i < m.alive, hitAt = 0.38 + u.ph * 0.36; if (dying && !u.dead && A.t / D > hitAt) { u.dead = 0.001; this.fx.emit(u.wx, 0.5, u.wz, { vy: 1, life: 0.6, s0: 0.35, s1: 0.8, a: 0.45, c: [0.72, 0.66, 0.5] }); } if (u.dead) u.dead += dt; if ((i >= m.alive && !u.dead) || u.dead > 1.4) { m4.makeScale(0, 0, 0); m.im.setMatrixAt(i, m4); return; }
+        const run = clash * adv, fight = A && clash > 0.96 ? 1 : 0, wing = m.k === 2 ? lerp(1, 0.55, clash * (ord === 'charge' ? 1 : 0)) : 1; const x = u.x * wing + (fight ? Math.sin(T * 9 + i * 2.1) * 0.12 : 0), z = u.z + dir * run + (fight ? Math.sin(T * 11 + i * 1.7) * 0.17 : 0), moving = A && clash > 0.02 && clash < 0.98; let y = moving ? Math.abs(Math.sin(T * 12 + i)) * 0.13 : this.cheer && (this.cheer > 0) === !m.side ? Math.abs(Math.sin(T * 7 + i * 1.3)) * 0.35 : Math.abs(Math.sin(T * 1.6 + i)) * 0.015; u.wx = x; u.wz = z; const back = A && A.t / D > 0.76; e.set(0, (m.side ? 0 : Math.PI) + (back ? 0 : 0), 0); if (fight) e.x = Math.sin(T * 10 + i * 2) * 0.16; if (u.dead) { e.z = Math.min(1.5, u.dead * 5); y = -Math.max(0, u.dead - 0.7) * 0.5; } q.setFromEuler(e); s1.setScalar(1.65); m.im.setMatrixAt(i, m4.compose(p.set(x, y, z), q, s1));
+        if (A && m.k === 1 && !u.dead && !u.shot && A.t / D > 0.16 + u.ph * 0.42) { u.shot = 1; const n = ord === 'volley' ? 3 : 1; for (let j = 0; j < n; j++) this.shoot(x, z, x * 0.7 + (Math.random() - 0.5) * 6, -dir * -1 * 0 + (m.side ? 1 : -1) * (3 + Math.random() * 3.5) * 1, m.tier); }
+        if (!A) u.shot = 0; if (fight && Math.random() < dt * 0.5) this.fx.emit(x, 0.6, z + dir * 0.4, { life: 0.22, s0: 0.32, s1: 0.05, a: 1, add: 1, c: [1, 0.85, 0.5] }); if (moving && Math.random() < dt * 1.6) this.fx.emit(x, 0.1, z, { vy: 0.4, life: 0.9, s0: 0.3, s1: 0.9, a: 0.26, c: [0.78, 0.7, 0.52] });
+      }); m.im.instanceMatrix.needsUpdate = true;
+    }
+    this.fx.tick(dt); this.camA += dt * 0.035; const tall = innerHeight > innerWidth ? 1.55 : 1, a = 0.62 + Math.sin(this.camA) * 0.3, d = (A ? lerp(21, 17, clash) : 21) * tall; this.cd = lerp(this.cd ?? d, d, Math.min(1, dt * 2)); this.cam.position.set(Math.sin(a) * this.cd, 6.6 * tall, Math.cos(a) * this.cd); this.cam.lookAt(0, 0.4 - (tall > 1 ? 2.4 : 1.2), 0); this.cam.aspect = innerWidth / innerHeight; this.cam.fov = 38; this.cam.updateProjectionMatrix(); this.sky.position.copy(this.cam.position); this.fx.mat.uniforms.uS.value = innerHeight * this.w.pr / (2 * Math.tan(0.33)); this.scene.fog.color.copy(this.w.scene.fog.color); this.w.present(this.scene, this.cam, dt);
+  }
+  shoot(x, z, X, Z) { const hot = this.hot, T = hot ? 0.35 : 0.85; for (let i = 0; i < (hot ? 3 : 2); i++) this.fx.emit(x, 0.9, z, { vx: (X - x) / T * (1 - i * 0.03), vz: (Z - z) / T * (1 - i * 0.03), vy: hot ? -0.6 : 5.1 * T, g: hot ? 0 : -11, life: T, s0: 0.13, s1: 0.1, a: 1, add: hot ? 1 : 0, c: hot ? this.hot : [0.3, 0.22, 0.14] }); if (hot && Math.random() < 0.5) this.fx.emit(x, 0.9, z, { life: 0.12, s0: 0.6, s1: 0.2, a: 1, add: 1, c: this.hot }); }
+}

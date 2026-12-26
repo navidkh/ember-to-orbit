@@ -3,22 +3,26 @@ import { rng, noise2, dist, key, DIRS, toWorld } from './hex.js';
 import { RIVALS, PROVINCE_NAMES } from './data.js';
 export const RADIUS = 14;
 
-export function makeMap(seed) {
+export function makeMap(seed, kind = 'island') {
   const n = noise2(seed), m = noise2(seed + 77), k = noise2(seed + 191), R = rng(seed);
   const t = {};
   for (let q = -RADIUS; q <= RADIUS; q++) for (let r = -RADIUS; r <= RADIUS; r++) {
     const d = dist(q, r); if (d > RADIUS) continue;
     const { x, z } = toWorld(q, r), u = x / 19, v = z / 19;
-    const h = n(u + 50, v + 50) * 1.25 - Math.pow(d / RADIUS, 2.6) * 0.75 + (d < 4 ? 0.2 : 0);
+    const cut = { isles: 0.085, plains: -0.03 }[kind] || 0, rock = { highlands: 0.07, plains: -0.07 }[kind] || 0; const h = -cut + (kind === 'isles' ? n(u * 1.8 + 50, v * 1.8 + 50) : n(u + 50, v + 50)) * 1.25 - Math.pow(d / RADIUS, 2.6) * 0.75 + (d < 4 ? 0.2 : 0);
     let ty;
     if (h < 0.2) ty = 'deep'; else if (h < 0.33) ty = 'water';
     else {
       const w = m(u * 1.7 + 9, v * 1.7 + 9), e = k(u * 1.5 + 3, v * 1.5 + 3);
-      if (e > 0.655) ty = 'mountain'; else if (e > 0.585) ty = 'hills';
+      if (e > 0.655 - rock) ty = 'mountain'; else if (e > 0.585 - rock) ty = 'hills';
       else if (h < 0.4 && R() < 0.75) ty = 'sand';
-      else if (w > 0.53) ty = 'forest'; else if (w < 0.4) ty = 'fertile'; else ty = 'grass';
+      else if (w > (kind === 'plains' ? 0.6 : 0.53)) ty = 'forest'; else if (w < (kind === 'plains' ? 0.5 : 0.4)) ty = 'fertile'; else ty = 'grass';
     }
     t[key(q, r)] = ty;
+  }
+  if (kind === 'rivers') for (let i = 0; i < 2; i++) { // two rivers wander from the hills to the sea, passing close to the city
+    let a = R() * 6.283 + i * 2.6, q = Math.round(Math.cos(a) * 7), r = Math.round(Math.sin(a) * 6), dir = Math.floor(R() * 6); const turn = R() < 0.5 ? 1 : 5;
+    for (let j = 0; j < 40; j++) { const k = key(q, r); if (!t[k] || t[k] === 'deep') break; if (dist(q, r) > 2) t[k] = 'water'; if (R() < 0.34) dir = (dir + (R() < 0.6 ? turn : 6 - turn)) % 6; const [x, y] = DIRS[dir]; if (dist(q + x, r + y) < 3) dir = (dir + turn) % 6; q += DIRS[dir][0]; r += DIRS[dir][1]; }
   }
   // The start is always playable: every basic terrain close to the campfire.
   const ring = (a) => Object.keys(t).filter((x) => dist(...x.split(',').map(Number)) === a);

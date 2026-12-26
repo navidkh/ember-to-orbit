@@ -1,7 +1,8 @@
 // The whole game as pure logic. No rendering, no DOM: the same file runs in the browser and in the test bot.
 import { PACE, AGES, RES_KEYS, RES, BUILDINGS, TECHS, TECH, ADVANCE, POLICIES, CULTURES, DIFFICULTY, UNITS, MISSIONS, EVENTS, QUESTS, RIVALS, PROD_GROWTH, COST_GROWTH, POP_GROWTH } from './data.js';
 import { YEAR, SEASONS, QUARTERS, QUARTER_BONUS, SITES, PEOPLE, ARTIFACTS, SETS, ENCOUNTERS, GIVERS } from './extras.js';
-import { DIRS, key, dist, toWorld, rng } from './hex.js';
+import { GOODS, GOOD, LAWS, ORDERS } from './more.js';
+import { DIRS, key, dist, toWorld, fromWorld, rng } from './hex.js';
 import { makeMap, makeWorld } from './mapgen.js';
 
 export const STR = (t) => Math.pow(1.6, t);
@@ -10,8 +11,9 @@ const LAND = new Set(['grass', 'fertile', 'forest', 'sand', 'hills', 'mountain']
 export const isLand = (t) => LAND.has(t);
 
 export class Game {
-  static create({ culture = 'persia', difficulty = 'normal', seed = (Math.random() * 1e9) | 0, legacy = 0, name = 'New Dawn', pace = 'standard' } = {}) {
-    const terr = makeMap(seed), s = {
+  static create({ culture = 'persia', difficulty = 'normal', seed = (Math.random() * 1e9) | 0, legacy = 0, name = 'New Dawn', pace = 'standard', map = 'island' } = {}) {
+    const terr = makeMap(seed, map), s = {
+      map,
       v: 1, name, pace, culture, difficulty, seed, legacy, age: 0, time: 0, clock: 0.32, terr, tiles: {}, owned: {}, claims: 0, freeClaims: 3,
       res: { food: 90, wood: 110, stone: 50, metal: 0, gold: 0, science: 15, parts: 0 }, pop: 8, mood: 0,
       techs: {}, policies: [], missions: {}, army: { foot: 0, bow: 0, horse: 0 }, armyTier: 0, world: makeWorld(seed),
@@ -23,7 +25,8 @@ export class Game {
   }
   constructor(state) { this.s = state; this.dirty = true; this.listeners = []; this.acc = 0; this.rand = Math.random; this.upgradeSave(); if (state.raid && state.raid.phase === 'fight') state.raid = null; }
   on(f) { this.listeners.push(f); }
-  emit(type, data = {}) { for (const f of this.listeners) f(type, data); }
+  note(t) { const c = this.s.chron; if (!c) return; c.push([Math.round(this.s.time), this.s.age, t]); if (c.length > 160) c.splice(20, 1); }
+  emit(type, data = {}) { const T = { age: () => `The ${AGES[data.age].name} begins`, wonder: () => `${this.nameOf(data.type, 0)} is finished`, person: () => `${PEOPLE.find((p) => p.id === data.id).name} moves in`, artifact: () => `${data.a.name} is found`, natural: () => `We reach ${SITES[data.id].name.replace(/^The/, 'the')}`, quarter: () => `${QUARTERS.find((q) => q.id === data.q).name} gets its name`, battle: () => (data.r.win ? `${data.p.name} joins us` : `Defeat at ${data.p.name}`), raidOver: () => (data.paid ? 'We pay the raiders to leave' : data.won ? 'Raiders are beaten at the shore' : 'Raiders plunder the city'), launch: () => `Launch: ${data.m.name}`, walls: () => 'New walls protect the city' }[type]; if (T) this.note(T()); for (const f of this.listeners) f(type, data); }
   save() { const s = { ...this.s }; if (s.raid && s.raid.phase === 'fight') s.raid = null; return JSON.stringify(s); }
 
   get k() { return DIFFICULTY[this.s.difficulty].cost * PACE[this.s.pace || 'standard'].k; }
@@ -32,7 +35,11 @@ export class Game {
     const s = this.s; if (!s.sites) { s.sites = {}; const R = rng(s.seed + 41), at = (k) => k.split(',').map(Number), free = (min, max, ok) => { const l = Object.keys(s.terr).filter((k) => { const d = dist(...at(k)); return d >= min && d <= max && !s.owned[k] && !s.tiles[k] && ok.includes(s.terr[k]) && !Object.keys(s.sites).some((x) => { const [a, b] = at(x), [c, e] = at(k); return dist(a - c, b - e) < 3; }); }).sort(); return l[Math.floor(R() * l.length)]; };
       for (const [id, a, b, ok] of [['greattree', 3, 7, ['grass', 'forest', 'fertile']], ['crystals', 4, 9, ['hills', 'grass']], ['springs', 5, 11, ['grass', 'fertile', 'sand']], ['volcano', 5, 12, ['mountain', 'hills']]]) { const k = free(a, b, ok) || free(3, 13, ['grass', 'fertile', 'forest', 'hills']); if (k) s.sites[k] = id; }
       for (let i = 0; i < 9; i++) { const k = free(i < 2 ? 3 : 4, i < 2 ? 4 : 13, ['grass', 'fertile', 'forest', 'sand', 'hills']); if (k) s.sites[k] = 'ruins'; } }
-    s.renown ??= 0; s.level ??= 0; s.people ??= []; s.offer ??= null; s.arts ??= []; s.asks ??= []; s.quarters ??= {}; s.perfect ??= {}; s.weather ??= { type: 'clear', t: 60 }; s.exped ??= { year: -1, n: 0 }; s.trip ??= null; s.stats.asked ??= 0; while (s.asks.length < 3) s.asks.push(this.makeAsk());
+    s.renown ??= 0; s.level ??= 0; s.people ??= []; s.offer ??= null; s.arts ??= []; s.asks ??= []; s.quarters ??= {}; s.perfect ??= {}; s.weather ??= { type: 'clear', t: 60 }; s.exped ??= { year: -1, n: 0 }; s.trip ??= null; s.stats.asked ??= 0; s.laws ??= { tax: 1, work: 1, food: 1 }; s.walls ??= -1; s.deals ??= []; s.chron ??= []; s.hist ??= [];
+    if (!s.goods) { s.goods = {}; const R = rng(s.seed + 77), at = (k) => k.split(',').map(Number), order = GOODS.map((x) => [R(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+      order.slice(0, 5).forEach((x, i) => { for (let j = 0; j < 2; j++) { const near = i < 2 && !j, l = Object.keys(s.terr).filter((k) => { const d = dist(...at(k)); return d >= 3 && d <= (near ? 4 : 11) && x.on.includes(s.terr[k]) && !s.tiles[k] && !s.sites[k] && !s.goods[k] && !Object.keys(s.goods).some((y) => { const [a, b] = at(y), [c, e] = at(k); return dist(a - c, b - e) < 2; }); }).sort(); if (l.length) s.goods[l[Math.floor(R() * l.length)]] = x.id; } });
+      const rest = [...order.slice(5), ...order]; RIVALS.forEach((r, i) => { (s.world.rivals[r.id] ||= { rel: r.mood }).goods = [rest[i % rest.length].id, rest[(i + 3) % rest.length].id]; }); const cand = s.world.provinces.filter((p) => !p.home); order.slice(5).concat(order.slice(0, 3)).forEach((x, i) => { const p = cand[Math.floor(R() * cand.length)]; if (p && !p.good) p.good = x.id; void i; }); }
+    while (s.asks.length < 3) s.asks.push(this.makeAsk());
   }
   // ---------- helpers
   count(type) { let n = 0; for (const k in this.s.tiles) if (this.s.tiles[k].type === type) n++; return n; }
@@ -44,7 +51,7 @@ export class Game {
 
   mods() {
     if (this._m && !this.dirty) return this._m;
-    const s = this.s, m = { r: {}, b: {}, all: 0, hap: 0, army: 0, def: 0, pop: 0, trade: 0, claim: 0, cost: 0, jobs: 0, power: 0, mission: 0, wonder: 0, exped: 0 };
+    const s = this.s, m = { r: {}, b: {}, all: 0, hap: 0, army: 0, def: 0, pop: 0, trade: 0, claim: 0, cost: 0, jobs: 0, power: 0, mission: 0, wonder: 0, exped: 0, eat: 0 };
     const add = (fx) => { if (!fx) return; for (const k in fx) { if (k === 'r' || k === 'b') for (const j in fx[k]) m[k][j] = (m[k][j] || 0) + fx[k][j]; else if (k !== 'unlock') m[k] += fx[k]; } };
     add(CULTURES.find((c) => c.id === s.culture).fx);
     for (const t in s.techs) add(TECH[t].fx);
@@ -55,6 +62,7 @@ export class Game {
     for (const id in s.world.rivals) { const r = s.world.rivals[id]; if (r.pact) add({ r: { gold: 0.1 } }); if (r.ally) add({ r: { science: 0.08 }, def: 0.1 }); }
     add({ all: 0.1 * (s.legacy || 0) }); add(SEASONS[this.season()].fx); if (s.weather.type === 'rain') add({ b: { farm: 0.1 } }); add({ r: { gold: 0.02 * s.level } });
     for (const id of s.people) add(PEOPLE.find((p) => p.id === id).fx); SETS.forEach((x, i) => { if (ARTIFACTS.every((a) => a.set !== i || s.arts.includes(a.id))) add(x.fx); }); add({ all: 0.01 * s.arts.length });
+    for (const l of LAWS) add(l.opts[s.laws[l.id]][1]); const goods = Object.entries(this.goods()).filter(([, n]) => n > 0); for (const [id] of goods) add(GOOD[id].fx); add({ hap: Math.min(8, goods.length) * 1.5 }); if (goods.length >= 4) add({ all: 0.05 }); if (goods.length >= 8) add({ all: 0.08 });
     return (this._m = m);
   }
 
@@ -106,7 +114,7 @@ export class Game {
       for (const r in b.use || {}) { const v = b.use[r] * g * powered; use[r] += v; ((per[k] ||= {}).use ||= {})[r] = v; }
     }
     if (s.age >= 1) gross.gold += pop * 0.006 * Math.pow(1.27, s.age) * hm * (1 + (m.r.gold || 0) + m.all);
-    use.food += pop * 0.045 * Math.pow(1.27, s.age);
+    use.food += pop * 0.045 * Math.pow(1.27, s.age) * (1 + m.eat);
     const units = s.army.foot + s.army.bow + s.army.horse; use.food += units * 0.04 * P(s.armyTier);
     const net = blank(); for (const r of RES_KEYS) net[r] = gross[r] - use[r];
     this._r = { net, gross, use, per, cap: Math.floor(cap), jobs, work, amen, need, hap, supply, demand, pm, armyCap: army };
@@ -141,16 +149,19 @@ export class Game {
     if (!s.owned[k]) return 'Outside your border';
     if (s.tiles[k]) return 'Something is already here';
     if (s.sites[k]) return 'A natural wonder stands here';
+    if (type === 'post') { if (!s.goods[k]) return 'Needs a special resource'; return null; }
+    if (s.goods[k]) return `Keep this place for a trading post: ${GOOD[s.goods[k]].name}`;
     if (!b.place.includes(s.terr[k])) return 'Needs ' + b.place.map((p) => ({ water: 'shallow water', hills: 'rocky hills', mountain: 'a mountain' }[p] || p)).join(', ');
     return null;
   }
   build(type, k) {
     if (k == null || this.whyNot(type, k)) return false;
     const cost = this.buildCost(type); if (!this.can(cost)) return false;
-    const s = this.s, perfect = this.isPerfect(type, k); this.pay(cost); s.tiles[k] = { type, tier: this.maxTier(type) }; s.stats.built++;
+    const s = this.s, perfect = this.isPerfect(type, k); this.pay(cost); this.last = { k, cost, terr: s.terr[k], t: s.time, bonus: s.terr[k] === 'forest' ? this.worth('wood', 4) : 0 }; s.tiles[k] = { type, tier: this.maxTier(type) }; s.stats.built++;
     if (s.terr[k] === 'forest') { s.terr[k] = 'grass'; this.give({ wood: this.worth('wood', 4) }); this.emit('cleared', { k }); }
     this.dirty = true; this.emit('build', { k, type }); if (perfect) { s.stats.perfect = (s.stats.perfect || 0) + 1; const id = type + s.age; const first = !s.perfect[id]; s.perfect[id] = 1; this.emit('perfect', { k, first }); if (first) this.addRenown(1); } if (BUILDINGS[type].wonder) { this.emit('wonder', { k, type }); this.addRenown(4); } this.checkQuarters(); return true;
   }
+  undo() { const l = this.last, s = this.s; if (!l || !s.tiles[l.k] || s.time - l.t > 40) return false; delete s.tiles[l.k]; this.give(l.cost); if (l.bonus) this.s.res.wood = Math.max(0, s.res.wood - l.bonus); s.terr[l.k] = l.terr; s.stats.built--; this.last = null; this.dirty = true; if (l.terr === 'forest') this.emit('cleared', { k: l.k }); this.emit('demolish', { k: l.k, quiet: true }); return true; }
   canUpgrade(k) { const t = this.s.tiles[k]; return t && !BUILDINGS[t.type].wonder && t.tier < this.maxTier(t.type); }
   upgrade(k) { if (!this.canUpgrade(k) || !this.pay(this.upgradeCost(k))) return false; const t = this.s.tiles[k]; t.tier = this.maxTier(t.type); t.dmg = false; this.dirty = true; this.emit('upgrade', { k, type: t.type }); return true; }
   upgradeAll(type) { let n = 0; for (const k in this.s.tiles) if ((!type || this.s.tiles[k].type === type) && this.canUpgrade(k) && this.upgrade(k)) n++; return n; }
@@ -159,7 +170,7 @@ export class Game {
   repairAll() { let n = 0; for (const k in this.s.tiles) if (this.repair(k)) n++; return n; }
   demolish(k) { const t = this.s.tiles[k]; if (!t || t.type === 'center') return false; const c = this.costAt(t.type, t.tier, 0.5); this.give(c); delete this.s.tiles[k]; this.dirty = true; this.emit('demolish', { k }); return true; }
   move(a, b) {
-    const s = this.s, t = s.tiles[a]; if (!t || t.type === 'center' || s.tiles[b] || s.sites[b] || !s.owned[b] || !BUILDINGS[t.type].place.includes(s.terr[b])) return false;
+    const s = this.s, t = s.tiles[a]; if (!t || t.type === 'center' || s.tiles[b] || s.sites[b] || s.goods[b] || t.type === 'post' || !s.owned[b] || !BUILDINGS[t.type].place.includes(s.terr[b])) return false;
     delete s.tiles[a]; s.tiles[b] = t; if (s.terr[b] === 'forest') { s.terr[b] = 'grass'; this.emit('cleared', { k: b }); }
     this.dirty = true; this.emit('demolish', { k: a, quiet: true }); this.emit('build', { k: b, type: t.type }); this.checkQuarters(); return true;
   }
@@ -218,15 +229,40 @@ export class Game {
     return { win, left: { foot: Math.round(a[0]), bow: Math.round(a[1]), horse: Math.round(a[2]) }, log };
   }
   odds(mine, p) { const R = rng(7); let w = 0; for (let i = 0; i < 40; i++) if (this.fight(mine, p, R).win) w++; return w / 40; }
-  attack(id, mine) {
-    const s = this.s, p = s.world.provinces[id]; if (!this.canAttack(p) || ['foot', 'bow', 'horse'].some((u) => (mine[u] || 0) > s.army[u]) || !((mine.foot || 0) + (mine.bow || 0) + (mine.horse || 0))) return null;
-    const r = this.fight(mine, p); let lost = 0;
-    for (const u of ['foot', 'bow', 'horse']) { const l = (mine[u] || 0) - r.left[u]; s.army[u] -= Math.max(0, l); lost += Math.max(0, l); }
+  mayAttack(id, mine) { const s = this.s, p = s.world.provinces[id], U = ['foot', 'bow', 'horse']; return this.canAttack(p) && !U.some((u) => (mine[u] || 0) > s.army[u]) && U.some((u) => mine[u] > 0); }
+  attack(id, mine) { if (!this.mayAttack(id, mine)) return null; return this.settle(id, mine, this.fight(mine, this.s.world.provinces[id])); }
+  settle(id, mine, r) {
+    const s = this.s, p = s.world.provinces[id]; let lost = 0; for (const u of ['foot', 'bow', 'horse']) { const l = (mine[u] || 0) - r.left[u]; s.army[u] = Math.max(0, s.army[u] - Math.max(0, l)); lost += Math.max(0, l); }
     r.lost = lost; const riv = s.world.rivals[p.owner];
     if (riv) { riv.rel = Math.max(-100, riv.rel - (r.win ? 28 : 15)); riv.pact = riv.ally = false; }
     if (r.win) { r.from = p.owner; p.owner = 'you'; s.stats.conquered++; r.loot = {}; for (const x of [p.bonus, 'gold', 'food']) if ((RES[x].from || 0) <= s.age) r.loot[x] = this.worth(x, p.cap ? 160 : 70); this.give(r.loot); this.addRenown(p.cap ? 4 : 1); if (p.cap) this.findArtifact(); }
     this.dirty = true; this.emit('battle', { p, r }); return r;
   }
+  // A battle you command: read the enemy, pick an order, up to seven rounds.
+  beginFight(id, mine) { if (!this.mayAttack(id, mine)) return null; const p = this.s.world.provinces[id], U = ['foot', 'bow', 'horse']; this.f = { id, p, mine: { ...mine }, a: U.map((u) => mine[u] || 0), b: U.map((u) => p.army[u]), round: 0, log: [] }; this.f.a0 = [...this.f.a]; this.f.b0 = [...this.f.b]; this.plan(); return this.f; }
+  plan() { const f = this.f, K = Object.keys(ORDERS), w = K.map((o) => 0.35 + f.b[['foot', 'bow', 'horse'].indexOf(ORDERS[o].unit)] / Math.max(1, f.b[0] + f.b[1] + f.b[2])); let x = this.rand() * (w[0] + w[1] + w[2]), i = 0; while (i < 2 && (x -= w[i]) > 0) i++; f.real = K[i]; const show = this.rand() < 0.76 ? f.real : K[(i + 1 + Math.floor(this.rand() * 2)) % 3], t = ORDERS[show].tell; f.tell = t[Math.floor(this.rand() * t.length)]; f.round++; }
+  fightRound(order) {
+    const f = this.f, U = ['foot', 'bow', 'horse'], sum = (x) => x[0] + x[1] + x[2], pa = STR(this.s.armyTier) * (1 + this.mods().army), pb = STR(this.provTier(f.p)) * (this.s.difficulty === 'hard' ? 1.2 : 1), foe = f.real, res = ORDERS[order].beats === foe ? 1 : ORDERS[foe].beats === order ? -1 : 0;
+    const mult = (i, j) => (UNITS[U[i]].beats === U[j] ? 1.6 : UNITS[U[j]].beats === U[i] ? 0.65 : 1), hit = (x, px, y, py, o, k) => { const t = sum(y), roll = 0.85 + this.rand() * 0.3; return y.map((v, j) => { let d = 0; x.forEach((n, i) => { d += n * mult(i, j) * (U[i] === ORDERS[o].unit ? 1.45 : 1); }); return t > 0 ? Math.min(v, d * (v / t) * 0.24 * px / py * roll * k) : 0; }); };
+    const da = hit(f.b, pb, f.a, pa, foe, res > 0 ? 0.6 : res < 0 ? 1.5 : 1), db = hit(f.a, pa, f.b, pb, order, res > 0 ? 1.55 : res < 0 ? 0.6 : 1); f.a = f.a.map((v, i) => v - da[i]); f.b = f.b.map((v, i) => v - db[i]);
+    const o = { res, foe, order, a: [...f.a], b: [...f.b], over: sum(f.a) <= 0.5 || sum(f.b) <= 0.5 || f.round >= 7 }; f.log.push(o); if (!o.over) this.plan(); return o;
+  }
+  endFight(flee) { const f = this.f; if (!f) return null; this.f = null; const sum = (x) => x[0] + x[1] + x[2], win = !flee && sum(f.b) <= 0.5 && sum(f.a) > 0.5; return this.settle(f.id, f.mine, { win, flee, left: { foot: Math.round(f.a[0]), bow: Math.round(f.a[1]), horse: Math.round(f.a[2]) }, log: [] }); }
+
+  // ---------- special goods
+  goodsRaw() { const s = this.s, o = {}; for (const k in s.goods) if (s.tiles[k]?.type === 'post' && !s.tiles[k].dmg) o[s.goods[k]] = (o[s.goods[k]] || 0) + 1; for (const p of s.world.provinces) if (p.good && p.owner === 'you') o[p.good] = (o[p.good] || 0) + 1; return o; }
+  goods() { const o = this.goodsRaw(); for (const d of this.s.deals) { o[d.give] = (o[d.give] || 0) - 1; o[d.get] = (o[d.get] || 0) + 1; } return o; }
+  canDeal(id, give, get) { const r = this.s.world.rivals[id], g = this.goods(); return r.rel >= 0 && this.s.world.provinces.some((p) => p.owner === id) && r.goods.includes(get) && (g[give] || 0) >= 2 && !(g[get] > 0) && !this.s.deals.some((d) => d.rival === id && d.get === get); }
+  deal(id, give, get) { if (!this.canDeal(id, give, get)) return false; this.s.deals.push({ rival: id, give, get }); const r = this.s.world.rivals[id]; r.rel = Math.min(100, r.rel + 6); this.dirty = true; this.emit('deal', { id, give, get }); return true; }
+  endDeal(i) { this.s.deals.splice(i, 1); this.dirty = true; }
+  checkDeals() { const s = this.s, raw = this.goodsRaw(), left = { ...raw }; const n = s.deals.length; s.deals = s.deals.filter((d) => { const ok = s.world.rivals[d.rival].rel >= 0 && s.world.provinces.some((p) => p.owner === d.rival) && (left[d.give] || 0) > 0; if (ok) left[d.give]--; return ok; }); if (s.deals.length < n) { this.dirty = true; this.emit('dealOff'); } }
+  setLaw(id, v) { if (!LAWS.some((l) => l.id === id) || ![0, 1, 2].includes(v)) return false; this.s.laws[id] = v; this.dirty = true; return true; }
+
+  // ---------- walls follow the city and never need to be drawn by hand
+  inside() { const s = this.s, A = new Set(); for (const k in s.tiles) if (s.terr[k] !== 'water') A.add(k); for (const k in s.owned) if (!A.has(k) && isLand(s.terr[k]) && s.terr[k] !== 'mountain' && this.neighbours(k).filter((n) => A.has(n) && s.tiles[n]).length >= 4) A.add(k); return A; }
+  wallCost() { const n = this.count('house') + 10; return this.scale(this.s.age < 1 ? { wood: 16, stone: 5 } : { stone: 9, wood: 5, ...(this.s.age >= 5 ? { metal: 4 } : {}) }, n * 0.5 * C(this.s.age) * this.k * Math.max(0.5, 1 + this.mods().cost)); }
+  buildWalls() { const s = this.s; if (s.walls >= s.age || !this.pay(this.wallCost())) return false; s.walls = s.age; this.dirty = true; this.emit('walls'); return true; }
+
   giftCost() { return this.scale(this.s.age ? { gold: 26 } : { food: 26 }, C(this.s.age)); }
   gift(id) { const r = this.s.world.rivals[id]; if (r.rel >= 100 || !this.pay(this.giftCost())) return false; r.rel = Math.min(100, r.rel + 14); this.emit('diplomacy'); return true; }
   pact(id) { const r = this.s.world.rivals[id]; if (r.pact || r.rel < 25) return false; r.pact = true; this.dirty = true; this.emit('diplomacy'); return true; }
@@ -255,7 +291,7 @@ export class Game {
   invite(id) { const s = this.s; if (!s.offer?.includes(id)) return false; s.people.push(id); s.offer = null; s.waiting--; this.dirty = true; this.emit('person', { id }); this.makeOffer(); return true; }
 
   // ---------- quarters and perfect places
-  isPerfect(type, k) { const b = BUILDINGS[type]; if (b.wonder || b.unique) return false; const v = (x) => { const o = this.siteBonus(type, x); return o.prod + o.pop + o.amen; }, me = v(k); if (me < 0.3) return false; for (const x in this.s.owned) if (x !== k && !this.whyNot(type, x) && v(x) > me + 0.001) return false; return true; }
+  isPerfect(type, k) { const b = BUILDINGS[type]; if (b.wonder || b.unique || type === 'post') return false; const v = (x) => { const o = this.siteBonus(type, x); return o.prod + o.pop + o.amen; }, me = v(k); if (me < 0.3) return false; for (const x in this.s.owned) if (x !== k && !this.whyNot(type, x) && v(x) > me + 0.001) return false; return true; }
   checkQuarters() { const s = this.s; for (const k in s.tiles) { if (s.tiles[k].dmg) continue; const q = this.siteBonus(s.tiles[k].type, k).quarter; if (q && !s.quarters[q]) { s.quarters[q] = 1; this.emit('quarter', { q, k }); this.addRenown(3); } } }
 
   // ---------- treasures
@@ -318,7 +354,7 @@ export class Game {
     let id = 1000; const S = STR(s.armyTier) * (1 + m.army + m.def), ally = RIVALS.filter((x) => s.world.rivals[x.id].ally).length * 3, camps = Object.keys(s.tiles).filter((k) => s.tiles[k].type === 'barracks' && !s.tiles[k].dmg); if (!camps.length) camps.push('0,0');
     ['foot', 'bow', 'horse'].forEach((u, j) => { const n = Math.min(14, s.army[u]) + (j === 0 ? ally + 2 : 0), k = s.army[u] > 14 ? s.army[u] / 14 : 1; for (let i = 0; i < n; i++) { const c = camps[i % camps.length].split(',').map(Number), w = toWorld(...c); raid.agents.push({ id: id++, side: 0, x: w.x + (this.rand() - 0.5) * 5, z: w.z + 2 + (this.rand() - 0.5) * 3, hp: 36 * S * k, max: 36 * S * k, dps: 5.5 * S * k, kind: j, cd: this.rand(), extra: i >= s.army[u] }); } });
     raid.towers = Object.keys(s.tiles).filter((k) => s.tiles[k].type === 'tower' && !s.tiles[k].dmg).map((k) => { const w = toWorld(...k.split(',').map(Number)); return { k, x: w.x, z: w.z, dps: 13 * STR(s.tiles[k].tier) * (1 + m.def), cd: 0 }; });
-    raid.hp = {}; this.emit('raidStart', raid);
+    raid.hp = {}; raid.wall = raid.wall0 = s.walls >= 0 ? (260 + raid.n * 34) * STR(s.walls) * (1 + m.def) : 0; raid.in = raid.wall ? this.inside() : null; this.emit('raidStart', raid);
   }
   stepFight(dt) {
     const s = this.s, raid = s.raid; raid.t -= dt; const A = raid.agents, foes = A.filter((a) => a.side === 1 && a.hp > 0), mine = A.filter((a) => a.side === 0 && a.hp > 0);
@@ -327,6 +363,7 @@ export class Game {
     const go = (a, b, d, sp) => { a.x += (b.x - a.x) / d * sp * dt; a.z += (b.z - a.z) / d * sp * dt; a.face = Math.atan2(b.x - a.x, b.z - a.z); a.moving = true; };
     for (const a of foes) {
       a.moving = false; a.cd -= dt; const [m, md] = near(a, mine), reach = a.kind === 1 ? 7 : 1.6;
+      if (raid.wall > 0 && !(m && md < reach)) { const nx = a.x + Math.sin(a.face || 0) * 1.5, nz = a.z + Math.cos(a.face || 0) * 1.5, [q, r] = fromWorld(nx, nz); if (raid.in.has(key(q, r))) { if (a.cd <= 0) { a.cd = 1; a.hit = 0.2; raid.wall -= a.dps; if (raid.wall <= 0) this.emit('breach', { x: nx, z: nz }); } continue; } }
       if (m && md < 9) { if (md > reach) go(a, m, md, 3.2); else if (a.cd <= 0) { m.hp -= a.dps; a.cd = 1; a.hit = 0.2; if (reach > 3) raid.shots.push([a.x, a.z, m.x, m.z, 1]); } continue; }
       const [b, bd] = near(a, targets); if (!b) { a.hp = 0; continue; }
       if (bd > 3) go(a, b, bd, 3); else if (a.cd <= 0) { a.cd = 1; a.hit = 0.2; const t = s.tiles[b.k]; raid.hp[b.k] = (raid.hp[b.k] ?? 420 * STR(t.tier)) - a.dps; if (raid.hp[b.k] <= 0) { t.dmg = true; raid.hits++; this.dirty = true; for (const r of ['food', 'wood', 'gold']) s.res[r] *= 0.97; this.emit('damaged', { k: b.k }); } }
@@ -338,8 +375,8 @@ export class Game {
     if (!alive || raid.t <= 0 || raid.hits >= 5) {
       const dead = { foot: 0, bow: 0, horse: 0 }; for (const a of A) if (a.side === 0 && a.hp <= 0 && !a.extra) dead[['foot', 'bow', 'horse'][a.kind]]++;
       for (const u in dead) s.army[u] = Math.max(0, s.army[u] - Math.ceil(dead[u] * 0.5)); // the healers save half
-      const won = !alive, loot = won ? this.eventAmounts(s.age ? { gold: 30, metal: 20 } : { food: 25, wood: 25 }) : {}; this.give(loot);
-      if (won) s.stats.held = (s.stats.held || 0) + 1; s.stats.raids++; const hits = raid.hits; s.raid = null; this.scheduleRaid(); this.dirty = true; this.emit('raidOver', { won, hits, loot, dead });
+      const held = alive && raid.wall > 0 && !raid.hits, won = !alive || held, loot = won ? this.eventAmounts(s.age ? { gold: 30, metal: 20 } : { food: 25, wood: 25 }) : {}; this.give(loot);
+      if (won) s.stats.held = (s.stats.held || 0) + 1; s.stats.raids++; const hits = raid.hits; s.raid = null; this.scheduleRaid(); this.dirty = true; this.emit('raidOver', { won, held, hits, loot, dead });
     }
   }
 
@@ -356,7 +393,7 @@ export class Game {
     const target = s.starving ? r.cap * 0.6 : r.cap;
     if (Math.abs(s.pop - target) > 0.01) { s.pop += Math.sign(target - s.pop) * Math.min(Math.abs(target - s.pop), Math.max(0.25, r.cap * 0.022) * dt); }
     if (Math.abs(s.mood) > 0.01) s.mood -= Math.sign(s.mood) * Math.min(Math.abs(s.mood), dt * 0.09);
-    if ((this._slow = (this._slow || 0) + dt) > 0.5) { this._slow = 0; this.dirty = true; for (const id in s.world.rivals) { const x = s.world.rivals[id]; if (x.rel > 0 && !x.pact) x.rel -= 0.006; } }
+    if ((this._slow = (this._slow || 0) + dt) > 0.5) { this._slow = 0; this.dirty = true; if (s.deals.length) this.checkDeals(); if (s.time - (s.hist.at(-1)?.[0] ?? -99) >= 30) { s.hist.push([Math.round(s.time), Math.floor(s.pop), Math.round(r.hap), +r.net.gold.toFixed(1), +r.net.science.toFixed(1), s.age]); if (s.hist.length > 240) s.hist = s.hist.filter((_, i) => i % 2 === 0); } for (const id in s.world.rivals) { const x = s.world.rivals[id]; if (x.rel > 0 && !x.pact) x.rel -= 0.006; } }
     if (!s.event && !s.choosing && !s.raid) { s.nextEvent -= dt; if (s.nextEvent <= 0) { const pool = EVENTS.filter((e) => e.from <= s.age && (e.to ?? 9) >= s.age && !s.lastEvents.includes(e.id)); const e = pool[Math.floor(this.rand() * pool.length)]; if (e) { s.event = e.id; s.lastEvents = [...s.lastEvents, e.id].slice(-4); this.emit('event', { e }); } else s.lastEvents = []; } }
     if (DIFFICULTY[s.difficulty].raid) {
       if (s.raid) { if (s.raid.phase === 'warn') { s.raid.t -= dt; if (s.raid.t <= 0) this.startFight(); } else this.stepFight(dt); }
