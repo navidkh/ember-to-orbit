@@ -1,0 +1,23 @@
+{
+  "name": "ember-to-orbit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A 3D city strategy game from the first campfire to the first starship. No timers, no payments.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "node server/server.js",
+    "test": "node tests/bot.mjs && node tests/server.mjs"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@fontsource/alegreya-sans": "^6.0.0",
+    "@fontsource/cabin": "^6.0.0",
+    "@fontsource/marcellus": "^6.0.0",
+    "d3-delaunay": "^6.0.6",
+    "three": "^0.188.0"
+  }
+}

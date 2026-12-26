@@ -1,0 +1,45 @@
+name: ember-to-orbit
+services:
+  ember-to-orbit:
+    image: ghcr.io/navidkh/ember-to-orbit:latest
+    container_name: ember-to-orbit
+    restart: unless-stopped
+    ports:
+      - target: 8080
+        published: "8095"
+        protocol: tcp
+    environment:
+      PASSWORD: ""
+    volumes:
+      - type: bind
+        source: /DATA/AppData/ember-to-orbit
+        target: /data
+    x-casaos:
+      envs:
+        - container: PASSWORD
+          description:
+            en_us: Optional. Ask for this password before the game opens.
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web page of the game
+      volumes:
+        - container: /data
+          description:
+            en_us: Saved cities
+x-casaos:
+  architectures: [amd64, arm64]
+  main: ember-to-orbit
+  author: navidkh
+  developer: navidkh
+  category: Games
+  icon: https://raw.githubusercontent.com/navidkh/ember-to-orbit/main/public/icon-512.png
+  title:
+    en_us: Ember to Orbit
+  tagline:
+    en_us: From the first campfire to the first starship
+  description:
+    en_us: A 3D city strategy game with nothing to wait for and nothing to pay.
+  port_map: "8095"
+  scheme: http
+  index: /

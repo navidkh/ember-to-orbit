@@ -1,0 +1,299 @@
+// The whole game as pure logic. No rendering, no DOM: the same file runs in the browser and in the test bot.
+import { PACE, AGES, RES_KEYS, RES, BUILDINGS, TECHS, TECH, ADVANCE, POLICIES, CULTURES, DIFFICULTY, UNITS, MISSIONS, EVENTS, QUESTS, RIVALS, PROD_GROWTH, COST_GROWTH, POP_GROWTH } from './data.js';
+import { DIRS, key, dist, toWorld, rng } from './hex.js';
+import { makeMap, makeWorld } from './mapgen.js';
+
+export const STR = (t) => Math.pow(1.6, t);
+const C = (t) => Math.pow(COST_GROWTH, t), P = (t) => Math.pow(PROD_GROWTH, t);
+const LAND = new Set(['grass', 'fertile', 'forest', 'sand', 'hills', 'mountain']);
+export const isLand = (t) => LAND.has(t);
+
+export class Game {
+  static create({ culture = 'persia', difficulty = 'normal', seed = (Math.random() * 1e9) | 0, legacy = 0, name = 'New Dawn', pace = 'standard' } = {}) {
+    const terr = makeMap(seed), s = {
+      v: 1, name, pace, culture, difficulty, seed, legacy, age: 0, time: 0, clock: 0.32, terr, tiles: {}, owned: {}, claims: 0, freeClaims: 3,
+      res: { food: 90, wood: 110, stone: 50, metal: 0, gold: 0, science: 15, parts: 0 }, pop: 8, mood: 0,
+      techs: {}, policies: [], missions: {}, army: { foot: 0, bow: 0, horse: 0 }, armyTier: 0, world: makeWorld(seed),
+      quest: 0, nextEvent: 150, event: null, lastEvents: [], nextRaid: 420, raid: null, won: false, log: [], stats: { built: 0, raids: 0, conquered: 0, traded: 0 },
+    };
+    for (const k in terr) { const [q, r] = k.split(',').map(Number); if (dist(q, r) <= 2) s.owned[k] = 1; }
+    s.tiles['0,0'] = { type: 'center', tier: 0 };
+    return new Game(s);
+  }
+  constructor(state) { this.s = state; this.dirty = true; this.listeners = []; this.acc = 0; this.rand = Math.random; if (state.raid && state.raid.phase === 'fight') state.raid = null; }
+  on(f) { this.listeners.push(f); }
+  emit(type, data = {}) { for (const f of this.listeners) f(type, data); }
+  save() { const s = { ...this.s }; if (s.raid && s.raid.phase === 'fight') s.raid = null; return JSON.stringify(s); }
+
+  get k() { return DIFFICULTY[this.s.difficulty].cost * PACE[this.s.pace || 'standard'].k; }
+  // ---------- helpers
+  count(type) { let n = 0; for (const k in this.s.tiles) if (this.s.tiles[k].type === type) n++; return n; }
+  tiles() { return Object.values(this.s.tiles); }
+  neighbours(k) { const [q, r] = k.split(',').map(Number); return DIRS.map(([a, b]) => key(q + a, r + b)); }
+  nameOf(type, tier) { const b = BUILDINGS[type]; return b.names[Math.min(b.names.length - 1, Math.max(0, tier - b.min))]; }
+  maxTier(type) { return BUILDINGS[type].wonder ? BUILDINGS[type].min : Math.max(BUILDINGS[type].min, this.s.age); }
+  unlocked(type) { const b = BUILDINGS[type]; return b.min <= this.s.age && (!b.tech || !!this.s.techs[b.tech]); }
+
+  mods() {
+    if (this._m && !this.dirty) return this._m;
+    const s = this.s, m = { r: {}, b: {}, all: 0, hap: 0, army: 0, def: 0, pop: 0, trade: 0, claim: 0, cost: 0, jobs: 0, power: 0, mission: 0, wonder: 0 };
+    const add = (fx) => { if (!fx) return; for (const k in fx) { if (k === 'r' || k === 'b') for (const j in fx[k]) m[k][j] = (m[k][j] || 0) + fx[k][j]; else if (k !== 'unlock') m[k] += fx[k]; } };
+    add(CULTURES.find((c) => c.id === s.culture).fx);
+    for (const t in s.techs) add(TECH[t].fx);
+    s.policies.forEach((id) => POLICIES.forEach((row) => row && row.forEach((p) => p.id === id && add(p.fx))));
+    for (const b of this.tiles()) if (BUILDINGS[b.type].wonder && !b.dmg) add(BUILDINGS[b.type].fx);
+    for (const x of MISSIONS) if (s.missions[x.id]) add(x.fx);
+    for (const p of s.world.provinces) if (p.owner === 'you' && !p.home) add({ r: { [p.bonus]: p.cap ? 0.15 : 0.06 } });
+    for (const id in s.world.rivals) { const r = s.world.rivals[id]; if (r.pact) add({ r: { gold: 0.1 } }); if (r.ally) add({ r: { science: 0.08 }, def: 0.1 }); }
+    add({ all: 0.1 * (s.legacy || 0) });
+    return (this._m = m);
+  }
+
+  // Output multiplier of one tile, with a readable list of reasons.
+  siteBonus(type, k, ghost = true) {
+    const b = BUILDINGS[type], s = this.s, out = { prod: 0, pop: 0, amen: 0, list: [] };
+    const on = b.on && b.on[s.terr[k]]; if (on) { out.prod += on; out.list.push([s.terr[k], on]); }
+    if (b.adj) {
+      const seen = {};
+      for (const n of this.neighbours(k)) {
+        const t = s.tiles[n], terr = s.terr[n];
+        if (t && !t.dmg && b.adj[t.type]) seen[t.type] = (seen[t.type] || 0) + 1;
+        const nat = terr === 'deep' ? 'water' : terr;
+        if (nat && b.adj['~' + nat] && (!t || nat === 'mountain' || nat === 'hills' || nat === 'water') && !(nat === 'forest' && t)) seen['~' + nat] = (seen['~' + nat] || 0) + 1;
+      }
+      for (const x in seen) { const [w, v] = b.adj[x]; out[w] += v * seen[x]; out.list.push([x, v * seen[x], seen[x]]); }
+    }
+    return out;
+  }
+
+  rates() {
+    if (this._r && !this.dirty) return this._r;
+    const s = this.s, m = this.mods(), blank = () => Object.fromEntries(RES_KEYS.map((k) => [k, 0]));
+    let cap = 0, jobs = 0, amen = 0, supply = 0, demand = 0, army = 4; const gross = blank(), use = blank(), list = [];
+    for (const k in s.tiles) {
+      const t = s.tiles[k], b = BUILDINGS[t.type]; if (t.dmg) continue;
+      const site = this.siteBonus(t.type, k), tt = t.tier;
+      if (b.pop) cap += b.pop * Math.pow(POP_GROWTH, tt) * (1 + site.pop) * (1 + m.pop);
+      if (b.work) jobs += b.work * Math.pow(POP_GROWTH, tt) * Math.max(0.4, 1 + m.jobs);
+      if (b.amen) amen += b.amen > 0 ? b.amen * Math.pow(1.36, tt) * (1 + site.amen) * (1 + (m.b[t.type] || 0)) : b.amen * Math.pow(1.36, tt) * (t.type === 'coal' && tt > 5 ? 0.5 : 1);
+      if (b.power && tt >= (b.powerFrom || 0)) { const p = b.power * Math.pow(1.35, tt - Math.max(5, b.power > 0 ? b.min : 5)); if (p > 0) supply += p * (1 + site.prod) * (1 + m.power); else demand -= p; }
+      if (b.army) army += b.army + Math.floor(tt * 0.5);
+      list.push([k, t, b, site]);
+    }
+    const pop = s.pop, work = jobs ? Math.min(1, pop / jobs) : 1, need = pop * 0.62;
+    const hap = Math.max(5, Math.min(100, 50 + (amen - need) / (need + 6) * 42 + m.hap + s.mood - (s.starving ? 18 : 0)));
+    const hm = 0.6 + hap / 100 * 0.7, pm = demand > 0 ? Math.max(0.3, Math.min(1, supply / demand)) : 1;
+    const per = {};
+    for (const [k, t, b, site] of list) {
+      if (!b.prod && !b.use) continue;
+      const powered = b.power < 0 && t.tier >= b.powerFrom ? pm : 1, mult = Math.max(0.1, 1 + site.prod) * hm * (0.25 + 0.75 * work) * powered, g = P(t.tier);
+      for (const r in b.prod || {}) { const v = b.prod[r] * g * mult * (1 + (m.b[t.type] || 0)) * (1 + (m.r[r] || 0) + m.all); gross[r] += v; (per[k] ||= {})[r] = v; }
+      for (const r in b.use || {}) { const v = b.use[r] * g * powered; use[r] += v; ((per[k] ||= {}).use ||= {})[r] = v; }
+    }
+    if (s.age >= 1) gross.gold += pop * 0.006 * Math.pow(1.27, s.age) * hm * (1 + (m.r.gold || 0) + m.all);
+    use.food += pop * 0.045 * Math.pow(1.27, s.age);
+    const units = s.army.foot + s.army.bow + s.army.horse; use.food += units * 0.04 * P(s.armyTier);
+    const net = blank(); for (const r of RES_KEYS) net[r] = gross[r] - use[r];
+    this._r = { net, gross, use, per, cap: Math.floor(cap), jobs, work, amen, need, hap, supply, demand, pm, armyCap: army };
+    this.dirty = false; return this._r;
+  }
+
+  // An amount worth `secs` seconds of income, never insultingly small.
+  worth(r, secs) { const g = this.rates().gross[r], floor = { food: 1.6, wood: 1.3, stone: 1, metal: 0.9, gold: 0.9, science: 0.7, parts: this.s.age >= 5 ? 0.012 : 0 }[r] * P(this.s.age); return Math.ceil(secs * Math.max(g, floor)); }
+  give(o) { for (const r in o) this.s.res[r] = Math.max(0, this.s.res[r] + o[r]); }
+  can(cost) { return Object.entries(cost).every(([r, v]) => this.s.res[r] >= v); }
+  pay(cost) { if (!this.can(cost)) return false; for (const r in cost) this.s.res[r] -= cost[r]; return true; }
+
+  // ---------- costs
+  scale(base, k) { const o = {}; for (const r in base) { const v = Math.ceil(base[r] * k); if (v > 0) o[r] = v; } return o; }
+  costAt(type, tier, k = 1) {
+    const b = BUILDINGS[type], m = this.mods(), d = this.k, o = {};
+    const f = k * d * Math.max(0.5, 1 + m.cost + (b.wonder ? m.wonder : 0)) * C(tier);
+    for (const r in b.cost) o[r] = b.cost[r] * f;
+    if (!b.wonder && b.cost.metal == null && tier >= 2) o.metal = ((b.cost.stone || 0) + (b.cost.wood || 0)) * 0.22 * f; // sturdier with every age
+    for (const r in o) o[r] = Math.ceil(o[r]); return o;
+  }
+  buildCost(type) { return this.costAt(type, this.maxTier(type), 1 + 0.05 * this.count(type)); }
+  upgradeCost(k) { const t = this.s.tiles[k]; return this.costAt(t.type, this.maxTier(t.type), 0.62); }
+  repairCost(k) { const t = this.s.tiles[k]; return this.costAt(t.type, t.tier, 0.12); }
+
+  // ---------- building
+  whyNot(type, k) {
+    const s = this.s, b = BUILDINGS[type];
+    if (!this.unlocked(type)) return b.min > s.age ? `Needs the ${AGES[b.min].name}` : `Discover ${TECH[b.tech].name} first`;
+    if (b.unique && this.count(type)) return 'You already have one';
+    if (k == null) return null;
+    if (!s.owned[k]) return 'Outside your border';
+    if (s.tiles[k]) return 'Something is already here';
+    if (!b.place.includes(s.terr[k])) return 'Needs ' + b.place.map((p) => ({ water: 'shallow water', hills: 'rocky hills', mountain: 'a mountain' }[p] || p)).join(', ');
+    return null;
+  }
+  build(type, k) {
+    if (k == null || this.whyNot(type, k)) return false;
+    const cost = this.buildCost(type); if (!this.pay(cost)) return false;
+    const s = this.s; s.tiles[k] = { type, tier: this.maxTier(type) }; s.stats.built++;
+    if (s.terr[k] === 'forest') { s.terr[k] = 'grass'; this.give({ wood: this.worth('wood', 4) }); this.emit('cleared', { k }); }
+    this.dirty = true; this.emit('build', { k, type }); if (BUILDINGS[type].wonder) this.emit('wonder', { k, type }); return true;
+  }
+  canUpgrade(k) { const t = this.s.tiles[k]; return t && !BUILDINGS[t.type].wonder && t.tier < this.maxTier(t.type); }
+  upgrade(k) { if (!this.canUpgrade(k) || !this.pay(this.upgradeCost(k))) return false; const t = this.s.tiles[k]; t.tier = this.maxTier(t.type); t.dmg = false; this.dirty = true; this.emit('upgrade', { k, type: t.type }); return true; }
+  upgradeAll(type) { let n = 0; for (const k in this.s.tiles) if ((!type || this.s.tiles[k].type === type) && this.canUpgrade(k) && this.upgrade(k)) n++; return n; }
+  outdated(type) { return Object.keys(this.s.tiles).filter((k) => (!type || this.s.tiles[k].type === type) && this.canUpgrade(k)); }
+  repair(k) { const t = this.s.tiles[k]; if (!t?.dmg || !this.pay(this.repairCost(k))) return false; t.dmg = false; this.dirty = true; this.emit('upgrade', { k, type: t.type }); return true; }
+  repairAll() { let n = 0; for (const k in this.s.tiles) if (this.repair(k)) n++; return n; }
+  demolish(k) { const t = this.s.tiles[k]; if (!t || t.type === 'center') return false; const c = this.costAt(t.type, t.tier, 0.5); this.give(c); delete this.s.tiles[k]; this.dirty = true; this.emit('demolish', { k }); return true; }
+  move(a, b) {
+    const s = this.s, t = s.tiles[a]; if (!t || t.type === 'center' || s.tiles[b] || !s.owned[b] || !BUILDINGS[t.type].place.includes(s.terr[b])) return false;
+    delete s.tiles[a]; s.tiles[b] = t; if (s.terr[b] === 'forest') { s.terr[b] = 'grass'; this.emit('cleared', { k: b }); }
+    this.dirty = true; this.emit('demolish', { k: a, quiet: true }); this.emit('build', { k: b, type: t.type }); return true;
+  }
+
+  // ---------- land
+  claimCost() { const s = this.s, m = this.mods(); if (s.freeClaims > 0) return {}; const v = Math.ceil(16 * Math.pow(1.045, s.claims) * Math.pow(1.7, s.age) * Math.max(0.4, 1 + m.claim)); return s.age ? { gold: v } : { food: v, wood: v }; }
+  canClaim(k) { const s = this.s; return s.terr[k] && !s.owned[k] && this.neighbours(k).some((n) => s.owned[n]); }
+  claim(k) { if (!this.canClaim(k) || !this.pay(this.claimCost())) return false; const s = this.s; if (s.freeClaims > 0) s.freeClaims--; s.owned[k] = 1; s.claims++; this.dirty = true; this.emit('claim', { k }); return true; }
+
+  // ---------- knowledge and ages
+  techState(id) { const t = TECH[id], s = this.s; if (s.techs[id]) return 'done'; if (t.age > s.age) return 'future'; if (t.needs.some((n) => !s.techs[n])) return 'locked'; return 'open'; }
+  techCost(id) { return { science: Math.ceil(TECH[id].cost * this.k) }; }
+  research(id) { if (this.techState(id) !== 'open' || !this.pay(this.techCost(id))) return false; this.s.techs[id] = 1; this.dirty = true; this.emit('tech', { id }); return true; }
+  advanceInfo() {
+    const s = this.s, a = ADVANCE[s.age]; if (!a) return null;
+    const have = TECHS.filter((t) => t.age === s.age && s.techs[t.id]).length, cost = this.scale(a.cost, C(s.age) * this.k);
+    return { pop: a.pop, techs: a.techs, have, cost, ok: s.pop >= a.pop && have >= a.techs && this.can(cost) };
+  }
+  advance() {
+    const i = this.advanceInfo(); if (!i || !i.ok) return false; this.pay(i.cost); const s = this.s; s.age++; s.freeClaims += 6;
+    const c = s.tiles['0,0']; c.tier = s.age; s.choosing = s.age; s.mood = Math.min(20, s.mood + 10); this.dirty = true; this.emit('age', { age: s.age }); return true;
+  }
+  choosePolicy(id) { const s = this.s; if (!s.choosing || !POLICIES[s.choosing].some((p) => p.id === id)) return false; s.policies.push(id); s.choosing = 0; this.dirty = true; this.emit('policy', { id }); return true; }
+
+  // ---------- trade
+  tradeRate() { return Math.min(0.95, 0.66 + this.mods().trade); }
+  hasMarket() { return this.count('market') > 0 || this.count('harbor') > 0; }
+  quote(a, b, amt) { return Math.floor(amt * RES[a].value / RES[b].value * this.tradeRate()); }
+  tradable(r) { return r !== 'science' && (RES[r].from || 0) <= this.s.age; }
+  trade(a, b, amt) { if (!this.hasMarket() || a === b || !this.tradable(a) || !this.tradable(b) || this.s.res[a] < amt || amt <= 0) return 0; const q = this.quote(a, b, amt); this.s.res[a] -= amt; this.s.res[b] += q; this.s.stats.traded += amt; this.emit('trade', { a, b, amt, q }); return q; }
+  // Swap whatever you have too much of for what this cost is missing.
+  coverPlan(cost) {
+    if (!this.hasMarket()) return null; const s = this.s, rate = this.tradeRate(), spare = {}, plan = [];
+    for (const r of RES_KEYS) if (this.tradable(r) && r !== 'parts') spare[r] = s.res[r] - (cost[r] || 0);
+    for (const r in cost) { let miss = cost[r] - s.res[r]; if (miss <= 0) continue; if (!this.tradable(r)) return null;
+      for (const a of Object.keys(spare).sort((x, y) => spare[y] * RES[y].value - spare[x] * RES[x].value)) { if (a === r || spare[a] <= 1 || miss <= 0) continue; const k = RES[a].value / RES[r].value * rate, amt = Math.min(Math.floor(spare[a]), Math.ceil(miss / k) + 1); const got = Math.floor(amt * k); spare[a] -= amt; miss -= got; plan.push([a, r, amt, got]); }
+      if (miss > 0) return null; }
+    return plan.length ? plan : null;
+  }
+  cover(cost) { const p = this.coverPlan(cost); if (!p) return false; for (const [a, b, x] of p) this.trade(a, b, x); return this.can(cost); }
+
+  // ---------- army
+  units() { const a = this.s.army; return a.foot + a.bow + a.horse; }
+  unitCost(u, n = 1) { return this.scale(this.s.armyTier < 1 ? { food: 14, wood: 10 } : UNITS[u].cost, n * C(this.s.armyTier) * 0.8); }
+  train(u, n = 1) { n = Math.min(n, this.rates().armyCap - this.units()); if (n <= 0 || !this.pay(this.unitCost(u, n))) return 0; this.s.army[u] += n; this.dirty = true; this.emit('train', { u, n }); return n; }
+  moderniseCost() { return this.scale({ food: 5, metal: 5, gold: 3 }, Math.max(4, this.units()) * C(this.s.age) * 0.5); }
+  modernise() { const s = this.s; if (s.armyTier >= s.age || !this.pay(this.moderniseCost())) return false; s.armyTier = s.age; this.dirty = true; this.emit('modernise'); return true; }
+  provTier(p) { return Math.max(p.tier, this.s.age - 2); }
+  canAttack(p) { return p.owner !== 'you' && p.nb.some((i) => this.s.world.provinces[i].owner === 'you'); }
+  fight(mine, p, R = Math.random) {
+    const TYPES = ['foot', 'bow', 'horse'], a = TYPES.map((u) => mine[u] || 0), b = TYPES.map((u) => p.army[u]), pa = STR(this.s.armyTier) * (1 + this.mods().army), pb = STR(this.provTier(p)) * (this.s.difficulty === 'hard' ? 1.2 : 1);
+    const mult = (i, j) => (UNITS[TYPES[i]].beats === TYPES[j] ? 1.6 : UNITS[TYPES[j]].beats === TYPES[i] ? 0.65 : 1), sum = (x) => x[0] + x[1] + x[2], log = [];
+    const hit = (x, px, y, py) => { const t = sum(y); if (t <= 0) return [0, 0, 0]; const roll = 0.8 + R() * 0.4; return y.map((v, j) => { let d = 0; x.forEach((u, i) => { d += u * mult(i, j); }); return Math.min(v, d * (v / t) * 0.34 * px / py * roll); }); };
+    for (let i = 0; i < 14 && sum(a) > 0.4 && sum(b) > 0.4; i++) { const da = hit(b, pb, a, pa), db = hit(a, pa, b, pb); for (let j = 0; j < 3; j++) { a[j] -= da[j]; b[j] -= db[j]; } log.push([sum(a), sum(b)]); }
+    const win = sum(b) <= 0.4 && sum(a) > 0.4;
+    return { win, left: { foot: Math.round(a[0]), bow: Math.round(a[1]), horse: Math.round(a[2]) }, log };
+  }
+  odds(mine, p) { const R = rng(7); let w = 0; for (let i = 0; i < 40; i++) if (this.fight(mine, p, R).win) w++; return w / 40; }
+  attack(id, mine) {
+    const s = this.s, p = s.world.provinces[id]; if (!this.canAttack(p) || ['foot', 'bow', 'horse'].some((u) => (mine[u] || 0) > s.army[u]) || !((mine.foot || 0) + (mine.bow || 0) + (mine.horse || 0))) return null;
+    const r = this.fight(mine, p); let lost = 0;
+    for (const u of ['foot', 'bow', 'horse']) { const l = (mine[u] || 0) - r.left[u]; s.army[u] -= Math.max(0, l); lost += Math.max(0, l); }
+    r.lost = lost; const riv = s.world.rivals[p.owner];
+    if (riv) { riv.rel = Math.max(-100, riv.rel - (r.win ? 28 : 15)); riv.pact = riv.ally = false; }
+    if (r.win) { r.from = p.owner; p.owner = 'you'; s.stats.conquered++; r.loot = {}; for (const x of [p.bonus, 'gold', 'food']) if ((RES[x].from || 0) <= s.age) r.loot[x] = this.worth(x, p.cap ? 160 : 70); this.give(r.loot); }
+    this.dirty = true; this.emit('battle', { p, r }); return r;
+  }
+  giftCost() { return this.scale(this.s.age ? { gold: 26 } : { food: 26 }, C(this.s.age)); }
+  gift(id) { const r = this.s.world.rivals[id]; if (r.rel >= 100 || !this.pay(this.giftCost())) return false; r.rel = Math.min(100, r.rel + 14); this.emit('diplomacy'); return true; }
+  pact(id) { const r = this.s.world.rivals[id]; if (r.pact || r.rel < 25) return false; r.pact = true; this.dirty = true; this.emit('diplomacy'); return true; }
+  ally(id) { const r = this.s.world.rivals[id]; if (r.ally || !r.pact || r.rel < 65) return false; r.ally = true; this.dirty = true; this.emit('diplomacy'); return true; }
+
+  // ---------- space
+  missionCost(m) { return this.scale(m.cost, C(8) * Math.max(0.4, 1 + this.mods().mission) * this.k); }
+  nextMission() { return MISSIONS.find((m) => !this.s.missions[m.id]); }
+  launch() { const m = this.nextMission(), s = this.s; if (!m || !this.count('spaceport') || !this.pay(this.missionCost(m))) return null; s.missions[m.id] = Math.round(s.time); this.dirty = true; this.emit('launch', { m }); if (m.win) { s.won = true; } return m; }
+
+  // ---------- events and goals
+  eventAmounts(o) { const x = {}; for (const r in o || {}) if ((RES[r].from || 0) <= this.s.age) x[r] = this.worth(r, o[r]); return x; }
+  chooseEvent(i) {
+    const s = this.s, e = EVENTS.find((x) => x.id === s.event); if (!e) return false; const o = (i ? e.b : e.a)[1], cost = this.eventAmounts(o.cost); if (!this.pay(cost)) return false;
+    this.give(this.eventAmounts(o.gain)); if (o.hap) s.mood = Math.max(-25, Math.min(25, s.mood + o.hap)); if (o.pop) s.pop = Math.max(4, s.pop * (1 + o.pop));
+    s.event = null; s.nextEvent = 170 + this.rand() * 110; this.dirty = true; this.emit('eventDone'); return true;
+  }
+  questInfo() { const q = QUESTS[this.s.quest]; if (!q) return null; return { ...q, reward: this.eventAmounts(q.r), done: !!q.c(this.s, this) }; }
+  claimQuest() { const q = this.questInfo(); if (!q || !q.done) return false; this.give(q.reward); this.s.quest++; this.emit('quest', { q }); return true; }
+
+  // ---------- raids: small real battles on the city map
+  raidSource() { const r = this.s.world.rivals, worst = RIVALS.filter((x) => r[x.id].rel < 0 && this.s.world.provinces.some((p) => p.owner === x.id)).sort((a, b) => r[a.id].rel - r[b.id].rel)[0]; return worst ? worst.id : 'pirates'; }
+  ransom() { return this.eventAmounts(this.s.age ? { gold: 45 } : { food: 40 }); }
+  payRansom() { const s = this.s; if (s.raid?.phase !== 'warn' || !this.pay(this.ransom())) return false; s.raid = null; this.scheduleRaid(); this.emit('raidOver', { paid: true }); return true; }
+  scheduleRaid() { this.s.nextRaid = (300 + this.rand() * 160) / DIFFICULTY[this.s.difficulty].raid; }
+  startWarn() {
+    const s = this.s, from = this.raidSource(), shore = Object.keys(s.terr).filter((k) => (s.terr[k] === 'water' || s.terr[k] === 'deep') && !s.tiles[k] && this.neighbours(k).some((n) => isLand(s.terr[n])) && !s.owned[k]);
+    const own = Object.keys(s.tiles).map((k) => { const [q, r] = k.split(',').map(Number); return toWorld(q, r); });
+    let best = null, bd = 1e9; for (const k of shore) { const [q, r] = k.split(',').map(Number), w = toWorld(q, r), d = Math.min(...own.map((o) => Math.hypot(o.x - w.x, o.z - w.z))) + this.rand() * 26; if (d > 10 && d < bd) { bd = d; best = k; } }
+    best ||= shore[0] || Object.keys(s.terr)[0];
+    const dif = DIFFICULTY[s.difficulty].raid, n = Math.round((3 + s.age * 1.6 + Math.min(4, s.stats.raids * 0.5)) * (0.7 + 0.3 * dif) * (from === 'pirates' ? 0.75 : 1));
+    s.raid = { phase: 'warn', t: 45, from, k: best, n }; this.emit('raidWarn', s.raid);
+  }
+  startFight() {
+    const s = this.s, raid = s.raid, [q, r] = raid.k.split(',').map(Number), o = toWorld(q, r), G = STR(s.age) * (0.85 + 0.15 * DIFFICULTY[s.difficulty].raid), m = this.mods();
+    raid.phase = 'fight'; raid.t = 100; raid.agents = []; raid.hits = 0; raid.shots = [];
+    for (let i = 0; i < raid.n; i++) raid.agents.push({ id: i, side: 1, x: o.x + (this.rand() - 0.5) * 4, z: o.z + (this.rand() - 0.5) * 4, hp: 34 * G, max: 34 * G, dps: 5 * G, kind: i % 3, cd: this.rand() });
+    let id = 1000; const S = STR(s.armyTier) * (1 + m.army + m.def), ally = RIVALS.filter((x) => s.world.rivals[x.id].ally).length * 3, camps = Object.keys(s.tiles).filter((k) => s.tiles[k].type === 'barracks' && !s.tiles[k].dmg); if (!camps.length) camps.push('0,0');
+    ['foot', 'bow', 'horse'].forEach((u, j) => { const n = Math.min(14, s.army[u]) + (j === 0 ? ally + 2 : 0), k = s.army[u] > 14 ? s.army[u] / 14 : 1; for (let i = 0; i < n; i++) { const c = camps[i % camps.length].split(',').map(Number), w = toWorld(...c); raid.agents.push({ id: id++, side: 0, x: w.x + (this.rand() - 0.5) * 5, z: w.z + 2 + (this.rand() - 0.5) * 3, hp: 36 * S * k, max: 36 * S * k, dps: 5.5 * S * k, kind: j, cd: this.rand(), extra: i >= s.army[u] }); } });
+    raid.towers = Object.keys(s.tiles).filter((k) => s.tiles[k].type === 'tower' && !s.tiles[k].dmg).map((k) => { const w = toWorld(...k.split(',').map(Number)); return { k, x: w.x, z: w.z, dps: 13 * STR(s.tiles[k].tier) * (1 + m.def), cd: 0 }; });
+    raid.hp = {}; this.emit('raidStart', raid);
+  }
+  stepFight(dt) {
+    const s = this.s, raid = s.raid; raid.t -= dt; const A = raid.agents, foes = A.filter((a) => a.side === 1 && a.hp > 0), mine = A.filter((a) => a.side === 0 && a.hp > 0);
+    const near = (a, l) => { let b = null, d = 1e9; for (const x of l) { const e = Math.hypot(x.x - a.x, x.z - a.z); if (e < d) { d = e; b = x; } } return [b, d]; };
+    const targets = Object.keys(s.tiles).filter((k) => !s.tiles[k].dmg && !BUILDINGS[s.tiles[k].type].wonder && s.tiles[k].type !== 'center').map((k) => { const w = toWorld(...k.split(',').map(Number)); return { k, x: w.x, z: w.z }; });
+    const go = (a, b, d, sp) => { a.x += (b.x - a.x) / d * sp * dt; a.z += (b.z - a.z) / d * sp * dt; a.face = Math.atan2(b.x - a.x, b.z - a.z); a.moving = true; };
+    for (const a of foes) {
+      a.moving = false; a.cd -= dt; const [m, md] = near(a, mine), reach = a.kind === 1 ? 7 : 1.6;
+      if (m && md < 9) { if (md > reach) go(a, m, md, 3.2); else if (a.cd <= 0) { m.hp -= a.dps; a.cd = 1; a.hit = 0.2; if (reach > 3) raid.shots.push([a.x, a.z, m.x, m.z, 1]); } continue; }
+      const [b, bd] = near(a, targets); if (!b) { a.hp = 0; continue; }
+      if (bd > 3) go(a, b, bd, 3); else if (a.cd <= 0) { a.cd = 1; a.hit = 0.2; const t = s.tiles[b.k]; raid.hp[b.k] = (raid.hp[b.k] ?? 420 * STR(t.tier)) - a.dps; if (raid.hp[b.k] <= 0) { t.dmg = true; raid.hits++; this.dirty = true; for (const r of ['food', 'wood', 'gold']) s.res[r] *= 0.97; this.emit('damaged', { k: b.k }); } }
+    }
+    for (const a of mine) { a.moving = false; a.cd -= dt; const [m, d] = near(a, foes), reach = a.kind === 1 ? 7.5 : 1.6; if (!m) continue; if (d > reach) go(a, m, d, a.kind === 2 ? 5 : 3.8); else if (a.cd <= 0) { m.hp -= a.dps; a.cd = 1; a.hit = 0.2; if (reach > 3) raid.shots.push([a.x, a.z, m.x, m.z, 0]); } }
+    for (const t of raid.towers) { t.cd -= dt; if (t.cd > 0) continue; const [m, d] = near(t, foes); if (m && d < 17) { m.hp -= t.dps * 1.1; t.cd = 1.1; raid.shots.push([t.x, t.z, m.x, m.z, 2]); } }
+    for (const a of A) if (a.hit > 0) a.hit -= dt;
+    const alive = foes.filter((a) => a.hp > 0).length;
+    if (!alive || raid.t <= 0 || raid.hits >= 5) {
+      const dead = { foot: 0, bow: 0, horse: 0 }; for (const a of A) if (a.side === 0 && a.hp <= 0 && !a.extra) dead[['foot', 'bow', 'horse'][a.kind]]++;
+      for (const u in dead) s.army[u] = Math.max(0, s.army[u] - Math.ceil(dead[u] * 0.5)); // the healers save half
+      const won = !alive, loot = won ? this.eventAmounts(s.age ? { gold: 30, metal: 20 } : { food: 25, wood: 25 }) : {}; this.give(loot);
+      s.stats.raids++; const hits = raid.hits; s.raid = null; this.scheduleRaid(); this.dirty = true; this.emit('raidOver', { won, hits, loot, dead });
+    }
+  }
+
+  // ---------- time
+  tick(dt) {
+    this.acc += dt; const step = 0.1;
+    while (this.acc >= step) { this.acc -= step; this.step(step); }
+  }
+  step(dt) {
+    const s = this.s; s.time += dt; s.clock = (s.clock + dt / 210) % 1;
+    const r = this.rates();
+    for (const k of RES_KEYS) s.res[k] = Math.max(0, s.res[k] + r.net[k] * dt);
+    s.starving = s.res.food <= 0 && r.net.food < 0;
+    const target = s.starving ? r.cap * 0.6 : r.cap;
+    if (Math.abs(s.pop - target) > 0.01) { s.pop += Math.sign(target - s.pop) * Math.min(Math.abs(target - s.pop), Math.max(0.25, r.cap * 0.022) * dt); }
+    if (Math.abs(s.mood) > 0.01) s.mood -= Math.sign(s.mood) * Math.min(Math.abs(s.mood), dt * 0.09);
+    if ((this._slow = (this._slow || 0) + dt) > 0.5) { this._slow = 0; this.dirty = true; for (const id in s.world.rivals) { const x = s.world.rivals[id]; if (x.rel > 0 && !x.pact) x.rel -= 0.006; } }
+    if (!s.event && !s.choosing && !s.raid) { s.nextEvent -= dt; if (s.nextEvent <= 0) { const pool = EVENTS.filter((e) => e.from <= s.age && (e.to ?? 9) >= s.age && !s.lastEvents.includes(e.id)); const e = pool[Math.floor(this.rand() * pool.length)]; if (e) { s.event = e.id; s.lastEvents = [...s.lastEvents, e.id].slice(-4); this.emit('event', { e }); } else s.lastEvents = []; } }
+    if (DIFFICULTY[s.difficulty].raid) {
+      if (s.raid) { if (s.raid.phase === 'warn') { s.raid.t -= dt; if (s.raid.t <= 0) this.startFight(); } else this.stepFight(dt); }
+      else if (!s.event) { s.nextRaid -= dt; if (s.nextRaid <= 0) this.startWarn(); }
+    }
+  }
+}

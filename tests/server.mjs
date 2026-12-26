@@ -1,0 +1,11 @@
+import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import assert from 'node:assert/strict';
+const d = fs.mkdtempSync(path.join(os.tmpdir(), 'eto-')), web = path.join(d, 'web'); fs.mkdirSync(web); fs.writeFileSync(path.join(web, 'index.html'), '<h1>hi</h1>'); fs.writeFileSync(path.join(d, 'secret.txt'), 'no');
+const run = async (port, env, f) => { const p = spawn('node', ['server/server.js'], { env: { ...process.env, PORT: port, DATA_DIR: path.join(d, 'data'), WEB_DIR: web, ...env } }); try { for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/health`); break; } catch { await new Promise((r) => setTimeout(r, 60)); } } await f(`http://127.0.0.1:${port}`); } finally { p.kill(); } };
+await run(18231, {}, async (u) => {
+  assert.match(await (await fetch(u + '/')).text(), /hi/); assert.equal((await fetch(u + '/..%2fsecret.txt')).status, 403); assert.deepEqual((await (await fetch(u + '/api/saves')).json()).saves, []);
+  const put = (o) => fetch(u + '/api/saves/1', { method: 'PUT', body: JSON.stringify(o) }); assert.equal((await put({ at: 5, dev: 'a', meta: { age: 2 }, data: '{"x":1}' })).status, 200); assert.equal((await put({ at: 6, data: 'broken{' })).status, 400); assert.equal((await put({ at: 9, dev: 'b', meta: { age: 3 }, data: '{"x":2}' })).status, 200);
+  const l = (await (await fetch(u + '/api/saves')).json()).saves; assert.equal(l[0].meta.age, 3); assert.equal((await (await fetch(u + '/api/saves/1')).json()).data, '{"x":2}'); fs.writeFileSync(path.join(d, 'data/slot1.json'), 'damaged'); assert.equal((await (await fetch(u + '/api/saves/1')).json()).data, '{"x":1}');
+  assert.equal((await fetch(u + '/api/saves/7')).status, 404); await fetch(u + '/api/saves/1', { method: 'DELETE' }); assert.equal((await fetch(u + '/api/saves/1')).status, 404);
+});
+await run(18232, { PASSWORD: 'open' }, async (u) => { assert.equal((await fetch(u + '/')).status, 401); assert.equal((await fetch(u + '/api/saves')).status, 401); assert.equal((await fetch(u + '/', { headers: { authorization: 'Basic ' + btoa('me:open') } })).status, 200); });
+fs.rmSync(d, { recursive: true }); console.log('server ok');
