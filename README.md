@@ -21,6 +21,19 @@ Works on iPhone, iPad and desktop browsers.
 3. In CasaOS choose **+ → Install a customized app → Import**, paste `docker-compose.yml`, and install.
 4. Open `http://<your-server>:8095`.
 
+## Update
+
+1. The game's menu shows the installed version and the number of a newer one. The same numbers are under **Releases** on GitHub.
+2. In CasaOS open the app's **Settings**, change **Tag** (for example `1.0.0` to `1.0.1`) and save. CasaOS downloads that version and restarts the game.
+
+Cities are kept. To go back, enter the older number. For this check the server asks `ghcr.io` for the list of versions, at most every six hours.
+
+### Making a new version
+
+Raise the number with `npm version patch --no-git-tag-version`, set the same number in `docker-compose.yml`, and push to `main`. GitHub tests it, builds the image with that number and adds a release. A published number is never overwritten.
+
+## Saves
+
 Cities are saved in `/DATA/AppData/ember-to-orbit`, and also in each browser. The most recent save wins, so close the game on one device before continuing on another.
 
 If the game can be reached from the internet, set `PASSWORD` in the app settings. The browser then asks for it; any user name works.

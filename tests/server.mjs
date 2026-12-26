@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import assert from 'node:assert/strict';
+import http from 'node:http'; import { spawn } from 'node:child_process'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import assert from 'node:assert/strict';
 const d = fs.mkdtempSync(path.join(os.tmpdir(), 'eto-')), web = path.join(d, 'web'); fs.mkdirSync(web); fs.writeFileSync(path.join(web, 'index.html'), '<h1>hi</h1>'); fs.writeFileSync(path.join(d, 'secret.txt'), 'no');
 const run = async (port, env, f) => { const p = spawn('node', ['server/server.js'], { env: { ...process.env, PORT: port, DATA_DIR: path.join(d, 'data'), WEB_DIR: web, ...env } }); try { for (let i = 0; i < 50; i++) { try { await fetch(`http://127.0.0.1:${port}/health`); break; } catch { await new Promise((r) => setTimeout(r, 60)); } } await f(`http://127.0.0.1:${port}`); } finally { p.kill(); } };
 await run(18231, {}, async (u) => {
@@ -8,4 +8,8 @@ await run(18231, {}, async (u) => {
   assert.equal((await fetch(u + '/api/saves/7')).status, 404); await fetch(u + '/api/saves/1', { method: 'DELETE' }); assert.equal((await fetch(u + '/api/saves/1')).status, 404);
 });
 await run(18232, { PASSWORD: 'open' }, async (u) => { assert.equal((await fetch(u + '/')).status, 401); assert.equal((await fetch(u + '/api/saves')).status, 401); assert.equal((await fetch(u + '/', { headers: { authorization: 'Basic ' + btoa('me:open') } })).status, 200); });
+const V = JSON.parse(fs.readFileSync('package.json', 'utf8')).version; assert.ok(fs.readFileSync('docker-compose.yml', 'utf8').includes(`ember-to-orbit:${V}\n`), 'docker-compose.yml must use the version from package.json');
+const reg = http.createServer((q, r) => r.end(JSON.stringify(q.url.startsWith('/token') ? { token: 't' } : { tags: ['latest', '1.0.0', '99.2.0', '99.10.1', '99.9.9'] }))).listen(18233);
+await run(18234, { REGISTRY: 'http://127.0.0.1:18233' }, async (u) => assert.deepEqual(await (await fetch(u + '/api/version')).json(), { version: V, latest: '99.10.1', update: true }));
+await run(18235, { REGISTRY: 'http://127.0.0.1:1' }, async (u) => assert.deepEqual(await (await fetch(u + '/api/version')).json(), { version: V, latest: null, update: false })); reg.close();
 fs.rmSync(d, { recursive: true }); console.log('server ok');

@@ -33,7 +33,8 @@ const app = {
       case 'upType': case 'upAll': { const l = g.outdated(a === 'upAll' ? null : v).sort((x, y) => g.s.tiles[x].tier - g.s.tiles[y].tier); let n = 0; for (const k of l) { const c = g.upgradeCost(k); if (!g.can(c) && this.prefs.autoTrade) g.cover(c); if (g.can(c) && g.upgrade(k)) n++; } if (n) ui.toast(`${n} upgraded${n < l.length ? `, ${l.length - n} still waiting for supplies` : ''}`, false, 'up'); else { ui.toast('Not enough supplies yet', true); snd.play('no'); } if (this.sel) ui.sheet(this.sel); again(); break; }
       case 'demolish': ui.open('confirm', { title: `Remove ${g.nameOf(g.s.tiles[v].type, g.s.tiles[v].tier)}?`, text: 'You get half of its value back.', yes: 'Remove it', fn: () => { this.unselect(); g.demolish(v); } }); break;
       case 'move': this.place({ move: v }); break;
-      case 'tech': case 'world': case 'city': case 'space': case 'help': case 'menu': snd.play('tap'); if (this.placing) this.stop(); this.unselect(); if (a === 'tech') ui.tage = g.s.age; ui.open(a); break;
+      case 'menu': sv.getVersion().then((v) => { if (v) { this.version = v; if (ui.panel === 'menu') ui.render(); } }); // falls through
+      case 'tech': case 'world': case 'city': case 'space': case 'help': snd.play('tap'); if (this.placing) this.stop(); this.unselect(); if (a === 'tech') ui.tage = g.s.age; ui.open(a); break;
       case 'age': snd.play('tap'); ui.open('age'); break;
       case 'res': snd.play('tap'); ui._ta = null; ui.open('trade', v); break;
       case 'close': ui.close(); break;

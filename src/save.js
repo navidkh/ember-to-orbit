@@ -14,3 +14,4 @@ export async function deleteSlot(s) { try { delete localStorage[KEY + 'slot' + s
 // Did another device play on since our last save?
 export async function newerElsewhere(slot) { if (!online) return false; try { const r = await api('saves'); const m = r.saves.find((x) => x.slot === slot); return !!m && m.dev !== dev && m.at > last + 500; } catch { return false; } }
 export const localLast = () => last;
+export const getVersion = () => api('version').catch(() => null);
